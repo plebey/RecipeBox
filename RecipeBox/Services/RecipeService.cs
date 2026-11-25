@@ -218,16 +218,17 @@ namespace RecipeBox.Services
 
             Recipe newRec = new Recipe(userId.Value, name, description, recipeURL);
 
+            var recipeIngredients = recipe.RecipeIngredients ??
+                                    Enumerable.Empty<CreateRecipeIngredientRequest>();
 
-            foreach (var ingred in recipe.RecipeIngredients)
+            foreach (var ingred in recipeIngredients)
             {
                 if (!ValidateIngredientAmount(ingred.Amount))
                     return Result<RecipeResponse>.Failure(ErrorType.Validation,
                                "Amount must be in (0, 10000000) and 3 digits after comma.");
             }
 
-            var recipeIngredients = recipe.RecipeIngredients ?? 
-                                    Enumerable.Empty<CreateRecipeIngredientRequest>();
+            
 
             var resBuild = await BuildRecipeIngredientsAsync(recipeIngredients, cancellationToken);
             if (resBuild.IsSuccess)
