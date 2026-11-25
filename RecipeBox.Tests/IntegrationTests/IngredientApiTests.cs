@@ -1,11 +1,11 @@
-﻿using Microsoft.Extensions.DependencyInjection;
+﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using RecipeBox.Common;
 using RecipeBox.Data;
 using RecipeBox.DTOs.Ingredients;
-using System;
-using System.Collections.Generic;
+using RecipeBox.Models;
 using System.Net;
 using System.Net.Http.Json;
-using System.Text;
 
 namespace RecipeBox.Tests.IntegrationTests
 {
@@ -14,117 +14,94 @@ namespace RecipeBox.Tests.IntegrationTests
         [Fact]
         public async Task CreateIngredient_WithValidData_Returns201()
         {
-            var factory = new CustomWebAppFactory();
-            factory.InitDatabase();
+            await using var factory = new CustomWebAppFactory();
+            using var client = factory.CreateAuthenticatedClient();
+            var request = new CreateIngredientRequest { Name = "Sugar", Unit = "kg" };
 
-            var client = factory.CreateClient();
+            using var response = await client.PostAsJsonAsync("/api/ingredients", request);
 
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            Assert.NotNull(response.Headers.Location);
+            var created = await response.Content.ReadFromJsonAsync<IngredientResponse>();
+            Assert.NotNull(created);
+            Assert.Equal(request.Name, created.Name);
+            Assert.Equal(request.Unit, created.Unit);
 
-            var request = new CreateIngredientRequest
-            {
-                Name = "Sugar",
-                Unit = "kg"
-            };
-
-            var response = await client.PostAsJsonAsync(
-                "/api/ingredients",
-                request);
-
-            using (var scope = factory.Services.CreateScope())
-            {
-                var db = scope.ServiceProvider
-                              .GetRequiredService<DBContextRecipeBox>();
-
-                var ingredient = db.Ingredients
-                                   .SingleOrDefault(i => i.Name == "Sugar");
-
-                Assert.NotNull(ingredient);
-                Assert.Equal("kg", ingredient.Unit);
-            }
-
-            Assert.Equal(
-                HttpStatusCode.Created,
-                response.StatusCode);
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
+            var ingredient = await db.Ingredients.SingleAsync();
+            Assert.Equal(ingredient.Id, created.Id);
+            Assert.Equal(request.Name, ingredient.Name);
+            Assert.Equal(request.Unit, ingredient.Unit);
         }
 
         [Fact]
         public async Task CreateIngredient_WithDuplicateName_ReturnsErrorConflict()
         {
-            var factory = new CustomWebAppFactory();
-            factory.InitDatabase();
+            await using var factory = new CustomWebAppFactory();
+            using var client = factory.CreateAuthenticatedClient();
+            var request = new CreateIngredientRequest { Name = "Sugar", Unit = "kg" };
 
-            var client = factory.CreateClient();
+            using var firstResponse = await client.PostAsJsonAsync("/api/ingredients", request);
+            Assert.Equal(HttpStatusCode.Created, firstResponse.StatusCode);
+            using var secondResponse = await client.PostAsJsonAsync("/api/ingredients", request);
+            Assert.Equal(HttpStatusCode.Conflict, secondResponse.StatusCode);
 
-
-            var request = new CreateIngredientRequest
-            {
-                Name = "Sugar",
-                Unit = "kg"
-            };
-
-            var response1 = await client.PostAsJsonAsync(
-                "/api/ingredients",
-                request);
-
-            var response2 = await client.PostAsJsonAsync(
-                "/api/ingredients",
-                request);
-
-            using (var scope = factory.Services.CreateScope())
-            {
-                var db = scope.ServiceProvider
-                              .GetRequiredService<DBContextRecipeBox>();
-
-                var ingredients = db.Ingredients
-                    .Where(i => i.Name == "Sugar")
-                    .ToList();
-
-                Assert.Single(ingredients);
-            }
-
-            Assert.Equal(
-                HttpStatusCode.Created,
-                response1.StatusCode);
-
-            Assert.Equal(
-                HttpStatusCode.Conflict,
-                response2.StatusCode);
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
+            var ingredient = await db.Ingredients.SingleAsync();
+            Assert.Equal(request.Name, ingredient.Name);
         }
-
 
         [Fact]
         public async Task CreateIngredient_WithEmptyName_ReturnsErrorValidation()
         {
-            var factory = new CustomWebAppFactory();
-            factory.InitDatabase();
+            await using var factory = new CustomWebAppFactory();
+            using var client = factory.CreateAuthenticatedClient();
+            var request = new CreateIngredientRequest { Name = "    ", Unit = "kg" };
 
-            var client = factory.CreateClient();
+            using var response = await client.PostAsJsonAsync("/api/ingredients", request);
 
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
+            Assert.False(await db.Ingredients.AnyAsync());
+        }
 
-            var request = new CreateIngredientRequest
-            {
-                Name = "    ",
-                Unit = "kg"
-            };
+        [Fact]
+        public async Task CreateIngredient_WithoutToken_Returns401AndDoesNotSave()
+        {
+            await using var factory = new CustomWebAppFactory();
+            using var client = factory.CreateClient();
+            var request = new CreateIngredientRequest { Name = "Sugar", Unit = "kg" };
 
-            var response = await client.PostAsJsonAsync(
-                "/api/ingredients",
-                request);
+            using var response = await client.PostAsJsonAsync("/api/ingredients", request);
 
-            using (var scope = factory.Services.CreateScope())
-            {
-                var db = scope.ServiceProvider
-                              .GetRequiredService<DBContextRecipeBox>();
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+            Assert.Contains(response.Headers.WwwAuthenticate, header => header.Scheme == "Bearer");
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
+            Assert.False(await db.Ingredients.AnyAsync());
+        }
 
-                var ingredients = db.Ingredients
-                    .ToList();
+        [Theory]
+        [InlineData(UserRoles.User, HttpStatusCode.Forbidden, true)]
+        [InlineData(UserRoles.Admin, HttpStatusCode.NoContent, false)]
+        public async Task DeleteIngredient_WithRole_EnforcesAdminOnly(
+            string role, HttpStatusCode expectedStatus, bool ingredientRemains)
+        {
+            await using var factory = new CustomWebAppFactory();
+            using var client = factory.CreateAuthenticatedClient(role);
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
+            var ingredient = new Ingredient("Sugar", "kg");
+            db.Ingredients.Add(ingredient);
+            await db.SaveChangesAsync();
 
-                Assert.Empty(ingredients);
-            }
+            using var response = await client.DeleteAsync($"/api/ingredients/{ingredient.Id}");
 
-            Assert.Equal(
-                HttpStatusCode.BadRequest,
-                response.StatusCode);
+            Assert.Equal(expectedStatus, response.StatusCode);
+            Assert.Equal(ingredientRemains, await db.Ingredients.AnyAsync(item => item.Id == ingredient.Id));
         }
     }
 }

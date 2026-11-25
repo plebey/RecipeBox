@@ -75,7 +75,10 @@ using (var scope = app.Services.CreateScope())
     var dbContext =
         scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
 
-    dbContext.Database.Migrate();
+    if (dbContext.Database.IsSqlServer())
+    {
+        dbContext.Database.Migrate();
+    }
 }
 
 // Configure the HTTP request pipeline.

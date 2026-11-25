@@ -26,9 +26,11 @@ namespace RecipeBox.Tests.UnitTests
 
             var res = await service.CreateAsync(createReq, CancellationToken.None);
 
+            Assert.True(res.IsSuccess);
             Assert.NotNull(res.Value);
             Assert.Equal("Перец", res.Value.Name);
             Assert.Equal("г", res.Value.Unit);
+            Assert.Equal(purchaseURL, res.Value.PurchaseURL);
             mockRepo.Verify(repo => repo.CreateAsync(It.IsAny<Ingredient>(), CancellationToken.None), Times.Once);
         }
 
@@ -51,6 +53,7 @@ namespace RecipeBox.Tests.UnitTests
 
             var res = await service.CreateAsync(createReq, CancellationToken.None);
 
+            Assert.False(res.IsSuccess);
             Assert.Null(res.Value);
             Assert.Equal(ErrorType.Validation, res.ErrorType);
             mockRepo.Verify(repo => repo.CreateAsync(It.IsAny<Ingredient>(), CancellationToken.None), Times.Never);
@@ -70,6 +73,7 @@ namespace RecipeBox.Tests.UnitTests
             var createReq = new CreateIngredientRequest { Name = "Соль", Unit = "кг." };
             var res = await service.CreateAsync(createReq, CancellationToken.None);
 
+            Assert.False(res.IsSuccess);
             Assert.Null(res.Value);
             Assert.Equal(ErrorType.Conflict, res.ErrorType);
             mockRepo.Verify(repo => repo.CreateAsync(It.IsAny<Ingredient>(), CancellationToken.None), Times.Never);
@@ -94,7 +98,10 @@ namespace RecipeBox.Tests.UnitTests
             var res = await service.UpdateAsync(1, createReq, CancellationToken.None);
 
             Assert.True(res.IsSuccess);
-            mockRepo.Verify(repo => repo.UpdateAsync(It.IsAny<int>(), It.IsAny<Ingredient>(), CancellationToken.None), Times.Once);
+            mockRepo.Verify(repo => repo.UpdateAsync(1, It.Is<Ingredient>(ingredient =>
+                ingredient.Name == createReq.Name &&
+                ingredient.Unit == createReq.Unit &&
+                ingredient.PurchaseURL == purchaseURL), CancellationToken.None), Times.Once);
 
         }
 
