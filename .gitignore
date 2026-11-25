@@ -24,3 +24,7 @@ Thumbs.db
 .json
 appsettings.Development.json
 .env
+
+# ================== Local AI instructions ==================
+AGENTS.md
+PROJECT_MAP.md
