@@ -1,4 +1,5 @@
 ﻿using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -10,6 +11,7 @@ using Microsoft.Extensions.Hosting;
 using RecipeBox.Common;
 using RecipeBox.Data;
 using RecipeBox.Models;
+using RecipeBox.Repository.Interfaces;
 using RecipeBox.Services.Interfaces;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -68,11 +70,15 @@ namespace RecipeBox.Tests.IntegrationTests
             }
         }
 
-        public HttpClient CreateAuthenticatedClient(string role = UserRoles.User)
+        public async Task<HttpClient> CreateAuthenticatedClientAsync(string role = UserRoles.User)
         {
-            using var scope = Services.CreateScope();
+            await using var scope = Services.CreateAsyncScope();
             var tokens = scope.ServiceProvider.GetRequiredService<IJwtTokenService>();
-            var user = new User("tester@example.test", role) { Id = 1 };
+            var users = scope.ServiceProvider.GetRequiredService<IUserRepository>();
+            var hasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher<User>>();
+            var user = new User($"tester-{Guid.NewGuid():N}@example.test", role);
+            user.PasswordHash = hasher.HashPassword(user, Guid.NewGuid().ToString("N"));
+            await users.CreateAsync(user, CancellationToken.None);
             var (token, _) = tokens.GenerateToken(user);
 
             var client = CreateClient();

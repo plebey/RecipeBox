@@ -15,7 +15,7 @@ namespace RecipeBox.Tests.IntegrationTests
         public async Task CreateIngredient_WithValidData_Returns201()
         {
             await using var factory = new CustomWebAppFactory();
-            using var client = factory.CreateAuthenticatedClient();
+            using var client = await factory.CreateAuthenticatedClientAsync();
             var request = new CreateIngredientRequest { Name = "Sugar", Unit = "kg" };
 
             using var response = await client.PostAsJsonAsync("/api/ingredients", request);
@@ -39,7 +39,7 @@ namespace RecipeBox.Tests.IntegrationTests
         public async Task CreateIngredient_WithDuplicateName_ReturnsErrorConflict()
         {
             await using var factory = new CustomWebAppFactory();
-            using var client = factory.CreateAuthenticatedClient();
+            using var client = await factory.CreateAuthenticatedClientAsync();
             var request = new CreateIngredientRequest { Name = "Sugar", Unit = "kg" };
 
             using var firstResponse = await client.PostAsJsonAsync("/api/ingredients", request);
@@ -57,7 +57,7 @@ namespace RecipeBox.Tests.IntegrationTests
         public async Task CreateIngredient_WithEmptyName_ReturnsErrorValidation()
         {
             await using var factory = new CustomWebAppFactory();
-            using var client = factory.CreateAuthenticatedClient();
+            using var client = await factory.CreateAuthenticatedClientAsync();
             var request = new CreateIngredientRequest { Name = "    ", Unit = "kg" };
 
             using var response = await client.PostAsJsonAsync("/api/ingredients", request);
@@ -91,7 +91,7 @@ namespace RecipeBox.Tests.IntegrationTests
             string role, HttpStatusCode expectedStatus, bool ingredientRemains)
         {
             await using var factory = new CustomWebAppFactory();
-            using var client = factory.CreateAuthenticatedClient(role);
+            using var client = await factory.CreateAuthenticatedClientAsync(role);
             await using var scope = factory.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
             var ingredient = new Ingredient("Sugar", "kg");

@@ -21,6 +21,90 @@ namespace RecipeBox.Tests.UnitTests
             _currentUser.SetupGet(user => user.Role).Returns(UserRoles.User);
         }
 
+        public static TheoryData<decimal, bool> IngredientAmountCases => new()
+        {
+            { -0.001m, false },
+            { 0m, false },
+            { 0.0009m, false },
+            { 0.001m, true },
+            { 1.2340m, true },
+            { 1.2345m, false },
+            { 9_999_999.999m, true },
+            { 9_999_999.9991m, false },
+            { 10_000_000m, false },
+            { 10_000_000.001m, false }
+        };
+
+        [Theory]
+        [MemberData(nameof(IngredientAmountCases))]
+        public async Task Create_ValidatesIngredientAmount(decimal amount, bool shouldAccept)
+        {
+            var mockRepo = new Mock<IRecipeRepository>();
+            mockRepo.Setup(repo => repo.CreateAsync(It.IsAny<Recipe>(), CancellationToken.None))
+                    .ReturnsAsync((Recipe recipe, CancellationToken token) => recipe);
+            var mockIngrRepo = new Mock<IIngredientRepository>();
+            mockIngrRepo.Setup(repo => repo.GetByIdAsync(1, CancellationToken.None))
+                        .ReturnsAsync(new Ingredient("Соль", "г"));
+
+            var service = new RecipeService(mockRepo.Object, mockIngrRepo.Object, _currentUser.Object);
+            var request = new CreateRecipeRequest
+            {
+                Name = "Борщ",
+                RecipeIngredients = [new CreateRecipeIngredientRequest { IngredientId = 1, Amount = amount }]
+            };
+
+            var result = await service.CreateAsync(request, CancellationToken.None);
+
+            Assert.Equal(shouldAccept, result.IsSuccess);
+            Assert.Equal<ErrorType?>(shouldAccept ? null : ErrorType.Validation, result.ErrorType);
+            if (shouldAccept)
+            {
+                Assert.NotNull(result.Value);
+                Assert.Equal(amount, Assert.Single(result.Value.Ingredients).Amount);
+            }
+            else
+            {
+                Assert.Null(result.Value);
+            }
+
+            var expectedCalls = shouldAccept ? Times.Once() : Times.Never();
+            mockRepo.Verify(repo => repo.CreateAsync(It.IsAny<Recipe>(), CancellationToken.None), expectedCalls);
+            mockIngrRepo.Verify(repo => repo.GetByIdAsync(It.IsAny<int>(), CancellationToken.None), expectedCalls);
+        }
+
+        [Theory]
+        [MemberData(nameof(IngredientAmountCases))]
+        public async Task Update_ValidatesIngredientAmount(decimal amount, bool shouldAccept)
+        {
+            var mockRepo = new Mock<IRecipeRepository>();
+            mockRepo.Setup(repo => repo.GetByIdAsync(1, CancellationToken.None))
+                    .ReturnsAsync(new Recipe(OwnerId, "Борщ") { Id = 1 });
+            mockRepo.Setup(repo => repo.UpdateAsync(1, It.IsAny<Recipe>(), CancellationToken.None))
+                    .ReturnsAsync((int id, Recipe recipe, CancellationToken token) =>
+                    {
+                        Assert.Equal(amount, Assert.Single(recipe.RecipeIngredients).Amount);
+                        return true;
+                    });
+            var mockIngrRepo = new Mock<IIngredientRepository>();
+            mockIngrRepo.Setup(repo => repo.GetByIdAsync(1, CancellationToken.None))
+                        .ReturnsAsync(new Ingredient("Соль", "г"));
+
+            var service = new RecipeService(mockRepo.Object, mockIngrRepo.Object, _currentUser.Object);
+            var request = new UpdateRecipeRequest
+            {
+                Name = "Борщ",
+                RecipeIngredients = [new CreateRecipeIngredientRequest { IngredientId = 1, Amount = amount }]
+            };
+
+            var result = await service.UpdateAsync(1, request, CancellationToken.None);
+
+            Assert.Equal(shouldAccept, result.IsSuccess);
+            Assert.Equal<ErrorType?>(shouldAccept ? null : ErrorType.Validation, result.ErrorType);
+            var expectedCalls = shouldAccept ? Times.Once() : Times.Never();
+            mockRepo.Verify(repo => repo.UpdateAsync(It.IsAny<int>(), It.IsAny<Recipe>(), CancellationToken.None), expectedCalls);
+            mockIngrRepo.Verify(repo => repo.GetByIdAsync(It.IsAny<int>(), CancellationToken.None), expectedCalls);
+        }
+
         // проверить корректность построения респонза? например, что ингредиенты в рецепте и в респонзе одни и те же
         [Fact]
         public async Task Create_WithTwoIngredients_ReturnsRecipeWithExactTwoIngredients()

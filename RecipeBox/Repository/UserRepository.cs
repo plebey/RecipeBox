@@ -44,6 +44,13 @@ namespace RecipeBox.Repository
         {
             return _context.Users.FirstOrDefaultAsync(ing => ing.Email == email, cancellationToken);
         }
+
+        public Task<bool> IsTokenCurrentAsync(int id, int authVersion, CancellationToken cancellationToken)
+        {
+            return _context.Users.AnyAsync(user =>
+                user.Id == id && !user.IsBlocked && user.AuthVersion == authVersion, cancellationToken);
+        }
+
         public async Task<User> CreateAsync(User user, CancellationToken cancellationToken)
         {
             user.Id = 0;
@@ -52,18 +59,24 @@ namespace RecipeBox.Repository
 
             return user;
         }
-        public async Task<bool> UpdateAsync(int id, User newUser, CancellationToken cancellationToken)
+        public async Task<bool> UpdateRoleAsync(int id, string role, CancellationToken cancellationToken)
         {
-            var user = await _context.Users.FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
-            if (user == null)
-                return false; // не нашли
+            var affectedRows = await _context.Users.Where(user => user.Id == id)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(user => user.Role, role)
+                    .SetProperty(user => user.AuthVersion,
+                        user => user.Role == role ? user.AuthVersion : user.AuthVersion + 1), cancellationToken);
+            return affectedRows > 0;
+        }
 
-            newUser.Id = user.Id;
-
-            _context.Entry(user).CurrentValues.SetValues(newUser);
-            await _context.SaveChangesAsync(cancellationToken);
-
-            return true;
+        public async Task<bool> UpdateBlockStatusAsync(int id, bool isBlocked, CancellationToken cancellationToken)
+        {
+            var affectedRows = await _context.Users.Where(user => user.Id == id)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(user => user.IsBlocked, isBlocked)
+                    .SetProperty(user => user.AuthVersion,
+                        user => isBlocked && !user.IsBlocked ? user.AuthVersion + 1 : user.AuthVersion), cancellationToken);
+            return affectedRows > 0;
         }
         public async Task<bool> DeleteAsync(int id, CancellationToken cancellationToken)
         {

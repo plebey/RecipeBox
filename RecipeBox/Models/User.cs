@@ -9,6 +9,7 @@ namespace RecipeBox.Models
         public string PasswordHash { get; set; } = null!;
         public string Role { get; set; }
         public bool IsBlocked { get; set; }
+        public int AuthVersion { get; private set; } = 1;
         public DateTime CreatedAtUtc { get; init; }
         public List<Recipe> Recipes { get; init; } = new List<Recipe>();
 

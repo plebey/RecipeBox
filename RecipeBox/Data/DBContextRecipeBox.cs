@@ -89,6 +89,10 @@ namespace RecipeBox.Data
                 .IsUnique();
 
             modelBuilder.Entity<User>()
+                .Property(user => user.AuthVersion)
+                .HasDefaultValue(1);
+
+            modelBuilder.Entity<User>()
                 .Property(i => i.Email)
                 .HasMaxLength(Constraints.UserEmailMaxLength)
                 .IsRequired();

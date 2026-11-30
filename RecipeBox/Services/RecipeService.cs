@@ -11,6 +11,8 @@ namespace RecipeBox.Services
 {
     public class RecipeService: IRecipeService
     {
+        private const decimal IngredientAmountUpperBound = 10_000_000m; // decimal(10,3) has seven integer digits.
+
         private readonly IRecipeRepository _repository;
         private readonly IIngredientRepository _ingredientRepository;
         private readonly ICurrentUserService _currentUserService;
@@ -143,17 +145,23 @@ namespace RecipeBox.Services
         }
 
 
-        private async Task <Result<List<RecipeIngredient>>> BuildRecipeIngredientsAsync(IEnumerable<CreateRecipeIngredientRequest> recipeIngredients, CancellationToken cancellationToken)
+        private async Task<Result<List<RecipeIngredient>>> BuildRecipeIngredientsAsync(
+            IReadOnlyList<CreateRecipeIngredientRequest>? recipeIngredients, CancellationToken cancellationToken)
         {
+            var ingredients = recipeIngredients ?? [];
+            if (ingredients.Any(ingredient => !ValidateIngredientAmount(ingredient.Amount)))
+            {
+                return Result<List<RecipeIngredient>>.Failure(ErrorType.Validation,
+                    $"Amount must be greater than 0, less than {IngredientAmountUpperBound}, " +
+                    $"and representable with {Constraints.IngredientAmountAfterComma} decimal places.");
+            }
+
             var res = new List<RecipeIngredient>();
-            foreach (var recipIng in recipeIngredients)
+            foreach (var recipIng in ingredients)
             {
                 if (recipIng.IngredientId <= 0)
                     return Result<List<RecipeIngredient>>.Failure(ErrorType.Validation,
                                                           "Ingredient id must be greater than 0.");
-                if (recipIng.Amount <= 0)
-                    return Result<List<RecipeIngredient>>.Failure(ErrorType.Validation,
-                                                          "Amount must be greater than 0.");
                 if (res.Any(i => i.IngredientId == recipIng.IngredientId))
                     return Result<List<RecipeIngredient>>.Failure(ErrorType.Validation,
                                                           "Duplicate ingredient in list.");
@@ -180,15 +188,11 @@ namespace RecipeBox.Services
             return true;
         }
 
-        private bool ValidateIngredientAmount(decimal amount)
+        private static bool ValidateIngredientAmount(decimal amount)
         {
-            if (amount <= 0 ||
-                decimal.Truncate(decimal.Abs(amount)) >= 10_000_000m ||
-                decimal.Round(amount, 3) != amount)
-            {
-                return false;
-            }
-            return true;
+            return amount > 0 &&
+                   amount < IngredientAmountUpperBound &&
+                   decimal.Round(amount, Constraints.IngredientAmountAfterComma) == amount;
         }
 
         public async Task<Result<RecipeResponse>> CreateAsync(CreateRecipeRequest recipe, CancellationToken cancellationToken)
@@ -218,19 +222,7 @@ namespace RecipeBox.Services
 
             Recipe newRec = new Recipe(userId.Value, name, description, recipeURL);
 
-            var recipeIngredients = recipe.RecipeIngredients ??
-                                    Enumerable.Empty<CreateRecipeIngredientRequest>();
-
-            foreach (var ingred in recipeIngredients)
-            {
-                if (!ValidateIngredientAmount(ingred.Amount))
-                    return Result<RecipeResponse>.Failure(ErrorType.Validation,
-                               "Amount must be in (0, 10000000) and 3 digits after comma.");
-            }
-
-            
-
-            var resBuild = await BuildRecipeIngredientsAsync(recipeIngredients, cancellationToken);
+            var resBuild = await BuildRecipeIngredientsAsync(recipe.RecipeIngredients, cancellationToken);
             if (resBuild.IsSuccess)
                 newRec.RecipeIngredients.AddRange(resBuild.Value!);
             else
@@ -282,12 +274,9 @@ namespace RecipeBox.Services
                                "You do not have permission to do this action.");
             }
 
-                Recipe newRec = new Recipe(originalRecipe.UserId, name, description, recipeURL);
+            Recipe newRec = new Recipe(originalRecipe.UserId, name, description, recipeURL);
 
-            var recipeIngredients = recipe.RecipeIngredients ??
-                                    Enumerable.Empty<CreateRecipeIngredientRequest>();
-
-            var resBuild = await BuildRecipeIngredientsAsync(recipeIngredients, cancellationToken);
+            var resBuild = await BuildRecipeIngredientsAsync(recipe.RecipeIngredients, cancellationToken);
             if (resBuild.IsSuccess)
                 newRec.RecipeIngredients.AddRange(resBuild.Value!);
             else

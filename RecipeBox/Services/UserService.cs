@@ -219,43 +219,23 @@ namespace RecipeBox.Services
 
         public async Task<Result> ChangeRoleAsync(int id, string newRole, CancellationToken cancellationToken)
         {
-            var user = await _repository.GetByIdAsync(id, cancellationToken);
-            if (user == null)
-                return Result.Failure(ErrorType.NotFound,
-                                                      $"User with id {id} not found.");
-
-            switch (newRole) 
-            { 
-                case UserRoles.User:
-                    {
-                        user.Role = UserRoles.User;
-                        break;
-                    }
-                case UserRoles.Admin:
-                    {
-                        user.Role = UserRoles.Admin;
-                        break;
-                    }
-                default:
-                    {
-                        return Result.Failure(ErrorType.Validation,
-                                                      $"Role does not exist.");
-                    }
+            if (newRole is not (UserRoles.User or UserRoles.Admin))
+            {
+                return await _repository.GetByIdAsync(id, cancellationToken) is null
+                    ? Result.Failure(ErrorType.NotFound, $"User with id {id} not found.")
+                    : Result.Failure(ErrorType.Validation, "Role does not exist.");
             }
-            await _repository.SaveChangesAsync(cancellationToken);
-            return Result.Success();    
 
+            return await _repository.UpdateRoleAsync(id, newRole, cancellationToken)
+                ? Result.Success()
+                : Result.Failure(ErrorType.NotFound, $"User with id {id} not found.");
         }
+
         public async Task<Result> ChangeBlockStatusAsync(int id, bool isBlocked, CancellationToken cancellationToken)
         {
-            var user = await _repository.GetByIdAsync(id, cancellationToken);
-            if (user == null)
-                return Result.Failure(ErrorType.NotFound,
-                                                      $"User with id {id} not found.");
-            user.IsBlocked = isBlocked;
-
-            await _repository.SaveChangesAsync(cancellationToken);
-            return Result.Success();
+            return await _repository.UpdateBlockStatusAsync(id, isBlocked, cancellationToken)
+                ? Result.Success()
+                : Result.Failure(ErrorType.NotFound, $"User with id {id} not found.");
         }
     }
 }
