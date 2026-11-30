@@ -53,6 +53,16 @@ namespace RecipeBox.Controllers
             return HandleError(res.ErrorType, res.ErrorMsg);
         }
 
+        [Authorize]
+        [HttpPost("change-password")]
+        public async Task<IActionResult> ChangePassword(ChangePasswordRequest request, CancellationToken cancellationToken)
+        {
+            var res = await _userService.ChangePasswordAsync(request, cancellationToken);
+            if (res.IsSuccess)
+                return Ok(res.Value);
+            return HandleError(res.ErrorType, res.ErrorMsg!);
+        }
+
         [Authorize(Policy = "AdminOnly")]
         [HttpGet("{id}")]
         public async Task<IActionResult> GetById(int id, CancellationToken cancellationToken)

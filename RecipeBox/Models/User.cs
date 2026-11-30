@@ -21,5 +21,11 @@ namespace RecipeBox.Models
             IsBlocked = false;
             CreatedAtUtc = DateTime.UtcNow;
         }
+
+        internal void ApplyPasswordChange(string passwordHash)
+        {
+            PasswordHash = passwordHash;
+            AuthVersion++;
+        }
     }
 }

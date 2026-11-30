@@ -38,11 +38,11 @@ namespace RecipeBox.Repository
         }
         public Task<User?> GetByIdAsync(int id, CancellationToken cancellationToken)
         {
-            return _context.Users.FirstOrDefaultAsync(rec => rec.Id == id, cancellationToken);
+            return _context.Users.AsNoTracking().FirstOrDefaultAsync(user => user.Id == id, cancellationToken);
         }
         public Task<User?> GetByEmailAsync(string email, CancellationToken cancellationToken)
         {
-            return _context.Users.FirstOrDefaultAsync(ing => ing.Email == email, cancellationToken);
+            return _context.Users.AsNoTracking().FirstOrDefaultAsync(user => user.Email == email, cancellationToken);
         }
 
         public Task<bool> IsTokenCurrentAsync(int id, int authVersion, CancellationToken cancellationToken)
@@ -89,9 +89,21 @@ namespace RecipeBox.Repository
             return true;
         }
 
-        public async Task SaveChangesAsync(CancellationToken cancellationToken)
+        public async Task<bool> TryUpdatePasswordHashAsync(int id, int expectedAuthVersion, string passwordHash,
+            bool incrementAuthVersion, CancellationToken cancellationToken)
         {
-            await _context.SaveChangesAsync(cancellationToken);
+            var affectedRows = await _context.Users
+                .Where(user => user.Id == id && !user.IsBlocked && user.AuthVersion == expectedAuthVersion)
+                .ExecuteUpdateAsync(setters =>
+                {
+                    setters.SetProperty(user => user.PasswordHash, passwordHash);
+                    if (incrementAuthVersion)
+                    {
+                        setters.SetProperty(user => user.AuthVersion, user => user.AuthVersion + 1);
+                    }
+                }, cancellationToken);
+
+            return affectedRows > 0;
         }
 
     }

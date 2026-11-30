@@ -12,8 +12,9 @@ namespace RecipeBox.Repository.Interfaces
         Task<User> CreateAsync(User user, CancellationToken cancellationToken);
         Task<bool> UpdateRoleAsync(int id, string role, CancellationToken cancellationToken);
         Task<bool> UpdateBlockStatusAsync(int id, bool isBlocked, CancellationToken cancellationToken);
+        Task<bool> TryUpdatePasswordHashAsync(int id, int expectedAuthVersion, string passwordHash,
+            bool incrementAuthVersion, CancellationToken cancellationToken);
         Task<bool> DeleteAsync(int id, CancellationToken cancellationToken);
-        Task SaveChangesAsync(CancellationToken cancellationToken);
         
     }
 }

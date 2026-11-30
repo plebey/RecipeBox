@@ -15,14 +15,17 @@ namespace RecipeBox.Services
         private readonly IUserRepository _repository;
         private readonly IJwtTokenService _jwtTokenService;
         private readonly IPasswordHasher<User> _passwordHasher;
+        private readonly ICurrentUserService _currentUserService;
 
         public UserService(IUserRepository userRepository,  
                             IPasswordHasher<User> passwordHasher,
-                            IJwtTokenService jwtTokenService)
+                            IJwtTokenService jwtTokenService,
+                            ICurrentUserService currentUserService)
         {
             _repository = userRepository;
             _passwordHasher = passwordHasher;
             _jwtTokenService = jwtTokenService;
+            _currentUserService = currentUserService;
         }
 
         private UserResponse BuildUserResponse(User user)
@@ -89,12 +92,12 @@ namespace RecipeBox.Services
 
         private bool ValidateEmailPassLength(string email, string pass)
         {
-            if (email.Length > Constraints.UserEmailMaxLength)
-                return false;
-            if (pass.Length > Constraints.UserPasswordMaxLength || pass.Length < Constraints.UserPasswordMinLength)
-                return false;
+            return email.Length <= Constraints.UserEmailMaxLength && HasValidPasswordLength(pass);
+        }
 
-            return true;
+        private static bool HasValidPasswordLength(string password)
+        {
+            return password.Length is >= Constraints.UserPasswordMinLength and <= Constraints.UserPasswordMaxLength;
         }
 
         public async Task<Result<UserResponse>> RegisterUserAsync(CreateUserRequest user, CancellationToken cancellationToken)
@@ -127,8 +130,9 @@ namespace RecipeBox.Services
 
         }
 
-        private LoginUserResponse BuildLoginResponse(User user, string jwtToken, DateTime expiresAtUtc)
+        private LoginUserResponse BuildLoginResponse(User user)
         {
+            var (jwtToken, expiresAtUtc) = _jwtTokenService.GenerateToken(user);
             return new LoginUserResponse()
             {
                 AccessToken = jwtToken,
@@ -167,14 +171,14 @@ namespace RecipeBox.Services
             if (verificationResult == PasswordVerificationResult.SuccessRehashNeeded)
             {
                 var newHashedPass = _passwordHasher.HashPassword(user, loginUserRequest.Password);
-                user.PasswordHash = newHashedPass;
-                await _repository.SaveChangesAsync(cancellationToken);
+                if (!await _repository.TryUpdatePasswordHashAsync(user.Id, user.AuthVersion, newHashedPass,
+                    incrementAuthVersion: false, cancellationToken))
+                {
+                    return Result<LoginUserResponse>.Failure(ErrorType.Unauthorized, "Invalid email or password.");
+                }
             }
 
-            (string jwtToken, DateTime expiresAtUtc) = _jwtTokenService.GenerateToken(user);
-
-
-            return Result<LoginUserResponse>.Success(BuildLoginResponse(user, jwtToken, expiresAtUtc));
+            return Result<LoginUserResponse>.Success(BuildLoginResponse(user));
         }
 
         public async Task<Result> DeleteAsync(int id, CancellationToken cancellationToken)
@@ -211,10 +215,41 @@ namespace RecipeBox.Services
             return Result.Failure(ErrorType.NotFound,
                                "Not implemented yet.");
         }
-        public async Task<Result> UpdatePasswordAsync(int id, UpdatePasswordUserRequest user, CancellationToken cancellationToken)
+        public async Task<Result<LoginUserResponse>> ChangePasswordAsync(ChangePasswordRequest request,
+            CancellationToken cancellationToken)
         {
-            return Result.Failure(ErrorType.NotFound,
-                               "Not implemented yet.");
+            if (!_currentUserService.IsAuthenticated || _currentUserService.UserId is not int id || id <= 0)
+                return Result<LoginUserResponse>.Failure(ErrorType.Unauthorized, "Invalid current user.");
+
+            var user = await _repository.GetByIdAsync(id, cancellationToken);
+            if (user is null || user.IsBlocked)
+                return Result<LoginUserResponse>.Failure(ErrorType.Unauthorized, "Invalid current user.");
+
+            if (string.IsNullOrWhiteSpace(request.CurrentPassword) ||
+                request.CurrentPassword.Length > Constraints.UserPasswordMaxLength ||
+                _passwordHasher.VerifyHashedPassword(user, user.PasswordHash, request.CurrentPassword) == PasswordVerificationResult.Failed)
+            {
+                return Result<LoginUserResponse>.Failure(ErrorType.Unauthorized, "Invalid current password.");
+            }
+
+            if (string.IsNullOrWhiteSpace(request.NewPassword) || !HasValidPasswordLength(request.NewPassword))
+            {
+                return Result<LoginUserResponse>.Failure(ErrorType.Validation,
+                    $"New password must contain between {Constraints.UserPasswordMinLength} and {Constraints.UserPasswordMaxLength} characters and cannot be blank.");
+            }
+
+            if (string.Equals(request.CurrentPassword, request.NewPassword, StringComparison.Ordinal))
+                return Result<LoginUserResponse>.Failure(ErrorType.Validation, "New password must differ from the current password.");
+
+            var passwordHash = _passwordHasher.HashPassword(user, request.NewPassword);
+            if (!await _repository.TryUpdatePasswordHashAsync(id, user.AuthVersion, passwordHash,
+                incrementAuthVersion: true, cancellationToken))
+            {
+                return Result<LoginUserResponse>.Failure(ErrorType.Conflict, "Account changed while updating the password.");
+            }
+
+            user.ApplyPasswordChange(passwordHash);
+            return Result<LoginUserResponse>.Success(BuildLoginResponse(user));
         }
 
         public async Task<Result> ChangeRoleAsync(int id, string newRole, CancellationToken cancellationToken)

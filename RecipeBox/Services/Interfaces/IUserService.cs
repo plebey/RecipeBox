@@ -13,7 +13,7 @@ namespace RecipeBox.Services.Interfaces
         Task<Result<UserResponse>> RegisterUserAsync(CreateUserRequest user, CancellationToken cancellationToken);
         Task<Result<LoginUserResponse>> LoginAsync(LoginUserRequest loginUserRequest, CancellationToken cancellationToken);
         Task<Result> UpdateEmailAsync(int id, UpdateEmailUserRequest user, CancellationToken cancellationToken);
-        Task<Result> UpdatePasswordAsync(int id, UpdatePasswordUserRequest user, CancellationToken cancellationToken);
+        Task<Result<LoginUserResponse>> ChangePasswordAsync(ChangePasswordRequest request, CancellationToken cancellationToken);
         Task<Result> DeleteAsync(int id, CancellationToken cancellationToken);
         Task<Result<UserResponse>> GetByEmailAsync(string email, CancellationToken cancellationToken);
 
