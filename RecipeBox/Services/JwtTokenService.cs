@@ -15,7 +15,7 @@ namespace RecipeBox.Services
         {
             _configuration = configuration;
         }
-        public (string jwtToken, DateTime expiresAtUtc) GenerateToken(User user)
+        public (string jwtToken, DateTime expiresAtUtc) GenerateToken(User user, Guid? sessionId = null)
         {
             var claims = new List<Claim>
             { 
@@ -24,6 +24,9 @@ namespace RecipeBox.Services
                 new Claim(ClaimTypes.Role, user.Role),
                 new Claim(nameof(User.AuthVersion), user.AuthVersion.ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer32)
             };
+
+            if (sessionId is Guid id)
+                claims.Add(new Claim("SessionId", id.ToString("D")));
 
             var issuer = _configuration["Jwt:Issuer"] ?? throw new InvalidOperationException("JWT issuer is not configured.");
             var audience = _configuration["Jwt:Audience"] ?? throw new InvalidOperationException("JWT issuer is not configured.");

@@ -1,6 +1,9 @@
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using RecipeBox.Common;
 using RecipeBox.Data;
@@ -14,12 +17,175 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace RecipeBox.Tests.IntegrationTests
 {
     public class JwtAuthenticationTests
     {
+        [Fact]
+        public async Task Login_ReturnsBothTokensAndPersistsMatchingSession()
+        {
+            await using var defaultFactory = new CustomWebAppFactory();
+            await using var factory = defaultFactory.WithWebHostBuilder(builder =>
+                builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                    new Dictionary<string, string?> { ["Sessions:RefreshTokenIdleDays"] = "7" })));
+            using var client = factory.CreateClient();
+            var (id, credentials) = await RegisterAsync(client);
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
+            var users = scope.ServiceProvider.GetRequiredService<IUserService>();
+            Assert.True((await users.ChangeRoleAsync(id, UserRoles.Admin, CancellationToken.None)).IsSuccess);
+            var originalUser = await db.Users.SingleAsync(user => user.Id == id);
+            var legacyHash = await SetLegacyPasswordHashAsync(db, originalUser, credentials.Password);
+            var userAgent = "RecipeBox.Tests/" + new string('a', Constraints.UserAgentMaxLength);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
+            var beforeLogin = DateTime.UtcNow;
+
+            var login = await LoginAsync(client, credentials);
+
+            var afterLogin = DateTime.UtcNow;
+            var session = await db.UserSessions.AsNoTracking().SingleAsync();
+            var savedUser = await db.Users.AsNoTracking().SingleAsync(user => user.Id == id);
+            Assert.NotNull(login.RefreshToken);
+            Assert.Matches("^[A-Za-z0-9_-]+$", login.RefreshToken);
+            Assert.Equal(32, Base64UrlEncoder.DecodeBytes(login.RefreshToken).Length);
+            Assert.Equal(SHA256.HashData(Encoding.UTF8.GetBytes(login.RefreshToken)), session.RefreshTokenHash);
+            Assert.Equal(id, session.UserId);
+            Assert.Equal(originalUser.AuthVersion, session.AuthVersion);
+            Assert.Equal(session.AuthVersion, savedUser.AuthVersion);
+            Assert.NotEqual(legacyHash, savedUser.PasswordHash);
+            Assert.Equal(userAgent[..Constraints.UserAgentMaxLength], session.UserAgent);
+            Assert.InRange(session.CreatedAt, beforeLogin, afterLogin);
+            Assert.Equal(session.CreatedAt, session.LastRefreshedAt);
+            Assert.Null(session.RevokedAt);
+            var refreshExpiresAt = Assert.IsType<DateTime>(login.RefreshTokenExpiresAtUtc);
+            Assert.Equal(DateTimeKind.Utc, refreshExpiresAt.Kind);
+            Assert.Equal(session.CreatedAt.AddDays(7), session.ExpiresAt);
+            Assert.Equal(session.ExpiresAt, refreshExpiresAt);
+            Assert.Equal(DateTimeKind.Utc, login.ExpiresAtUtc.Kind);
+            Assert.InRange(login.ExpiresAtUtc, beforeLogin.AddMinutes(5), afterLogin.AddMinutes(5));
+            Assert.Equal(id.ToString(CultureInfo.InvariantCulture), ReadClaim(login.AccessToken, ClaimTypes.NameIdentifier));
+            Assert.Equal(session.AuthVersion.ToString(CultureInfo.InvariantCulture),
+                ReadClaim(login.AccessToken, nameof(User.AuthVersion)));
+            Assert.Equal(session.Id, Guid.Parse(ReadClaim(login.AccessToken, "SessionId")));
+            Assert.Equal(HttpStatusCode.OK, await GetUserStatusAsync(client, id, login.AccessToken));
+        }
+
+        [Fact]
+        public async Task Login_TwiceFromSameUserAgent_CreatesIndependentSessions()
+        {
+            await using var factory = new CustomWebAppFactory();
+            using var client = factory.CreateClient();
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("RecipeBox.Tests/1.0");
+            var (id, credentials) = await RegisterAsync(client);
+
+            var firstLogin = await LoginAsync(client, credentials);
+            var secondLogin = await LoginAsync(client, credentials);
+
+            var firstId = Guid.Parse(ReadClaim(firstLogin.AccessToken, "SessionId"));
+            var secondId = Guid.Parse(ReadClaim(secondLogin.AccessToken, "SessionId"));
+            Assert.NotEqual(firstId, secondId);
+            Assert.NotNull(firstLogin.RefreshToken);
+            Assert.NotNull(secondLogin.RefreshToken);
+            Assert.NotEqual(firstLogin.RefreshToken, secondLogin.RefreshToken);
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
+            var sessionIds = await db.UserSessions.Where(session => session.UserId == id)
+                .Select(session => session.Id).ToListAsync();
+            Assert.Equal(2, sessionIds.Count);
+            Assert.Contains(firstId, sessionIds);
+            Assert.Contains(secondId, sessionIds);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Login_WithIncorrectPasswordOrBlockedUser_DoesNotIssueTokens(bool isBlocked)
+        {
+            await using var factory = new CustomWebAppFactory();
+            using var client = factory.CreateClient();
+            var (id, credentials) = await RegisterAsync(client);
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
+            if (isBlocked)
+            {
+                var users = scope.ServiceProvider.GetRequiredService<IUserService>();
+                Assert.True((await users.ChangeBlockStatusAsync(id, true, CancellationToken.None)).IsSuccess);
+            }
+            else
+            {
+                credentials.Password += "x";
+            }
+
+            using var response = await client.PostAsJsonAsync("/api/users/login", credentials);
+
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("\"accessToken\"", body);
+            Assert.DoesNotContain("\"refreshToken\"", body);
+            Assert.False(await db.UserSessions.AnyAsync());
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Login_WhenDatabaseRejectsSession_DoesNotIssueTokensOrChangePasswordHash(bool needsRehash)
+        {
+            await using var factory = new CustomWebAppFactory();
+            using var client = factory.CreateClient();
+            var (id, credentials) = await RegisterAsync(client);
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
+            var user = await db.Users.SingleAsync(user => user.Id == id);
+            var originalHash = needsRehash
+                ? await SetLegacyPasswordHashAsync(db, user, credentials.Password)
+                : user.PasswordHash;
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE TRIGGER RejectSessionInsert
+                BEFORE INSERT ON UserSessions
+                BEGIN
+                    SELECT RAISE(ABORT, 'Simulated session insert failure');
+                END;
+                """);
+
+            using var response = await client.PostAsJsonAsync("/api/users/login", credentials);
+
+            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("\"accessToken\"", body);
+            Assert.DoesNotContain("\"refreshToken\"", body);
+            Assert.False(await db.UserSessions.AnyAsync());
+            Assert.Equal(originalHash, (await db.Users.AsNoTracking().SingleAsync(user => user.Id == id)).PasswordHash);
+        }
+
+        [Fact]
+        public async Task SessionSave_WhenAuthVersionChanges_RejectsStaleSession()
+        {
+            await using var factory = new CustomWebAppFactory();
+            using var client = factory.CreateClient();
+            var (id, _) = await RegisterAsync(client);
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
+            var users = scope.ServiceProvider.GetRequiredService<IUserRepository>();
+            var originalUser = await db.Users.AsNoTracking().SingleAsync(user => user.Id == id);
+            var now = DateTime.UtcNow;
+            var session = new UserSession
+            {
+                UserId = id,
+                AuthVersion = originalUser.AuthVersion,
+                RefreshTokenHash = new byte[32],
+                CreatedAt = now,
+                LastRefreshedAt = now,
+                ExpiresAt = now.AddDays(30)
+            };
+            Assert.True(await users.UpdateRoleAsync(id, UserRoles.Admin, CancellationToken.None));
+
+            Assert.False(await users.TryCreateLoginSessionAsync(session, upgradedPasswordHash: null, CancellationToken.None));
+            Assert.False(await db.UserSessions.AnyAsync());
+        }
+
         [Fact]
         public async Task ChangePassword_ReturnsUsableJwtAndRevokesTokensOnAllDevices()
         {
@@ -44,6 +210,10 @@ namespace RecipeBox.Tests.IntegrationTests
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var replacement = await response.Content.ReadFromJsonAsync<LoginUserResponse>();
             Assert.NotNull(replacement);
+            var replacementJson = await response.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("\"refreshToken\"", replacementJson);
+            Assert.DoesNotContain("\"refreshTokenExpiresAtUtc\"", replacementJson);
+            Assert.Single(await db.UserSessions.Where(session => session.UserId == id).ToListAsync());
             Assert.Equal("Bearer", replacement.TokenType);
             Assert.Equal(credentials.Email, replacement.Email);
             Assert.Equal(UserRoles.Admin, replacement.Role);
@@ -52,6 +222,8 @@ namespace RecipeBox.Tests.IntegrationTests
             Assert.Equal(originalUser.AuthVersion + 1, updatedUser.AuthVersion);
             Assert.Equal(updatedUser.AuthVersion.ToString(CultureInfo.InvariantCulture),
                 ReadClaim(replacement.AccessToken, nameof(User.AuthVersion)));
+            var replacementJwt = new JwtSecurityTokenHandler().ReadJwtToken(replacement.AccessToken);
+            Assert.DoesNotContain(replacementJwt.Claims, claim => claim.Type == "SessionId");
             Assert.Equal(HttpStatusCode.OK, await GetUserStatusAsync(client, id, replacement.AccessToken));
             Assert.Equal(HttpStatusCode.Unauthorized, await GetUserStatusAsync(client, id, login.AccessToken));
             Assert.Equal(HttpStatusCode.Unauthorized, await GetUserStatusAsync(client, id, otherDeviceToken));
@@ -222,6 +394,8 @@ namespace RecipeBox.Tests.IntegrationTests
             var login = await LoginAsync(client, credentials);
             Assert.Equal(HttpStatusCode.OK, await GetUserStatusAsync(client, id, login.AccessToken));
 
+            var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
+            Assert.Equal(1, await db.UserSessions.Where(session => session.UserId == id).ExecuteDeleteAsync());
             Assert.True((await users.DeleteAsync(id, CancellationToken.None)).IsSuccess);
 
             Assert.Equal(HttpStatusCode.Unauthorized, await GetUserStatusAsync(client, id, login.AccessToken));
@@ -283,6 +457,17 @@ namespace RecipeBox.Tests.IntegrationTests
             Assert.Equal(UserRoles.Admin, updatedUser.Role);
             Assert.True(updatedUser.IsBlocked);
             Assert.Equal(3, updatedUser.AuthVersion);
+        }
+
+        private static async Task<string> SetLegacyPasswordHashAsync(DBContextRecipeBox db, User user, string password)
+        {
+            var hasher = new PasswordHasher<User>(Options.Create(new PasswordHasherOptions
+            {
+                CompatibilityMode = PasswordHasherCompatibilityMode.IdentityV2
+            }));
+            user.PasswordHash = hasher.HashPassword(user, password);
+            await db.SaveChangesAsync();
+            return user.PasswordHash;
         }
 
         private static async Task<(int Id, LoginUserRequest Credentials)> RegisterAsync(HttpClient client)

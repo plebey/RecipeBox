@@ -11,7 +11,8 @@ namespace RecipeBox.Services.Interfaces
         Task<Result<PagedResult<UserResponse>>> GetAllAsync(CancellationToken cancellationToken, int page, int pageSize, string? name);
         Task<Result<UserResponse>> GetByIdAsync(int id, CancellationToken cancellationToken);
         Task<Result<UserResponse>> RegisterUserAsync(CreateUserRequest user, CancellationToken cancellationToken);
-        Task<Result<LoginUserResponse>> LoginAsync(LoginUserRequest loginUserRequest, CancellationToken cancellationToken);
+        Task<Result<LoginUserResponse>> LoginAsync(LoginUserRequest loginUserRequest, string? userAgent,
+            CancellationToken cancellationToken);
         Task<Result> UpdateEmailAsync(int id, UpdateEmailUserRequest user, CancellationToken cancellationToken);
         Task<Result<LoginUserResponse>> ChangePasswordAsync(ChangePasswordRequest request, CancellationToken cancellationToken);
         Task<Result> DeleteAsync(int id, CancellationToken cancellationToken);

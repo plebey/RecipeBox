@@ -3,6 +3,7 @@ using RecipeBox.Data;
 using RecipeBox.DTOs;
 using RecipeBox.Models;
 using RecipeBox.Repository.Interfaces;
+using System.Data;
 
 namespace RecipeBox.Repository
 {
@@ -49,6 +50,26 @@ namespace RecipeBox.Repository
         {
             return _context.Users.AnyAsync(user =>
                 user.Id == id && !user.IsBlocked && user.AuthVersion == authVersion, cancellationToken);
+        }
+
+        public async Task<bool> TryCreateLoginSessionAsync(UserSession session, string? upgradedPasswordHash,
+            CancellationToken cancellationToken)
+        {
+            // Keep the account check valid until the session is committed.
+            await using var transaction = await _context.Database
+                .BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+
+            var isCurrent = upgradedPasswordHash is null
+                ? await IsTokenCurrentAsync(session.UserId, session.AuthVersion, cancellationToken)
+                : await TryUpdatePasswordHashAsync(session.UserId, session.AuthVersion, upgradedPasswordHash,
+                    incrementAuthVersion: false, cancellationToken);
+            if (!isCurrent)
+                return false;
+
+            _context.UserSessions.Add(session);
+            await _context.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return true;
         }
 
         public async Task<User> CreateAsync(User user, CancellationToken cancellationToken)

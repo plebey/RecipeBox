@@ -9,6 +9,8 @@ namespace RecipeBox.Repository.Interfaces
         Task<User?> GetByIdAsync(int id, CancellationToken cancellationToken);
         Task<User?> GetByEmailAsync(string email, CancellationToken cancellationToken);
         Task<bool> IsTokenCurrentAsync(int id, int authVersion, CancellationToken cancellationToken);
+        Task<bool> TryCreateLoginSessionAsync(UserSession session, string? upgradedPasswordHash,
+            CancellationToken cancellationToken);
         Task<User> CreateAsync(User user, CancellationToken cancellationToken);
         Task<bool> UpdateRoleAsync(int id, string role, CancellationToken cancellationToken);
         Task<bool> UpdateBlockStatusAsync(int id, bool isBlocked, CancellationToken cancellationToken);

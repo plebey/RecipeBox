@@ -38,10 +38,10 @@ namespace RecipeBox.Controllers
         [HttpPost("login")]
         public async Task<IActionResult> Login(LoginUserRequest request, CancellationToken cancellationToken)
         {
-            var res = await _userService.LoginAsync(request, cancellationToken);
+            var res = await _userService.LoginAsync(request, Request.Headers.UserAgent.ToString(), cancellationToken);
             if (res.IsSuccess)
                 return Ok(res.Value);
-            return HandleError(res.ErrorType, res.ErrorMsg);
+            return HandleError(res.ErrorType, res.ErrorMsg!);
         }
 
         [HttpPost("register")]

@@ -16,16 +16,19 @@ namespace RecipeBox.Services
         private readonly IJwtTokenService _jwtTokenService;
         private readonly IPasswordHasher<User> _passwordHasher;
         private readonly ICurrentUserService _currentUserService;
+        private readonly IConfiguration _configuration;
 
         public UserService(IUserRepository userRepository,  
                             IPasswordHasher<User> passwordHasher,
                             IJwtTokenService jwtTokenService,
-                            ICurrentUserService currentUserService)
+                            ICurrentUserService currentUserService,
+                            IConfiguration configuration)
         {
             _repository = userRepository;
             _passwordHasher = passwordHasher;
             _jwtTokenService = jwtTokenService;
             _currentUserService = currentUserService;
+            _configuration = configuration;
         }
 
         private UserResponse BuildUserResponse(User user)
@@ -130,9 +133,9 @@ namespace RecipeBox.Services
 
         }
 
-        private LoginUserResponse BuildLoginResponse(User user)
+        private LoginUserResponse BuildLoginResponse(User user, Guid? sessionId = null)
         {
-            var (jwtToken, expiresAtUtc) = _jwtTokenService.GenerateToken(user);
+            var (jwtToken, expiresAtUtc) = _jwtTokenService.GenerateToken(user, sessionId);
             return new LoginUserResponse()
             {
                 AccessToken = jwtToken,
@@ -142,7 +145,8 @@ namespace RecipeBox.Services
             };
         }
 
-        public async Task<Result<LoginUserResponse>> LoginAsync(LoginUserRequest loginUserRequest, CancellationToken cancellationToken)
+        public async Task<Result<LoginUserResponse>> LoginAsync(LoginUserRequest loginUserRequest, string? userAgent,
+            CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(loginUserRequest.Email) || string.IsNullOrWhiteSpace(loginUserRequest.Password))
             {
@@ -168,17 +172,37 @@ namespace RecipeBox.Services
             if (verificationResult == PasswordVerificationResult.Failed)
                 return Result<LoginUserResponse>.Failure(ErrorType.Unauthorized,
                                                       $"Invalid email or password.");
-            if (verificationResult == PasswordVerificationResult.SuccessRehashNeeded)
-            {
-                var newHashedPass = _passwordHasher.HashPassword(user, loginUserRequest.Password);
-                if (!await _repository.TryUpdatePasswordHashAsync(user.Id, user.AuthVersion, newHashedPass,
-                    incrementAuthVersion: false, cancellationToken))
-                {
-                    return Result<LoginUserResponse>.Failure(ErrorType.Unauthorized, "Invalid email or password.");
-                }
-            }
+            var upgradedPasswordHash = verificationResult == PasswordVerificationResult.SuccessRehashNeeded
+                ? _passwordHasher.HashPassword(user, loginUserRequest.Password)
+                : null;
 
-            return Result<LoginUserResponse>.Success(BuildLoginResponse(user));
+            var idleDays = _configuration.GetValue<int>("Sessions:RefreshTokenIdleDays");
+            if (idleDays <= 0)
+                throw new InvalidOperationException("Sessions:RefreshTokenIdleDays must be greater than zero.");
+
+            var createdAt = DateTime.UtcNow;
+            var (refreshToken, refreshTokenHash) = RefreshTokenGenerator.Generate();
+            var session = new UserSession
+            {
+                Id = Guid.NewGuid(),
+                UserId = user.Id,
+                RefreshTokenHash = refreshTokenHash,
+                AuthVersion = user.AuthVersion,
+                CreatedAt = createdAt,
+                LastRefreshedAt = createdAt,
+                ExpiresAt = createdAt.AddDays(idleDays),
+                UserAgent = string.IsNullOrWhiteSpace(userAgent)
+                    ? null
+                    : userAgent[..Math.Min(userAgent.Length, Constraints.UserAgentMaxLength)]
+            };
+
+            var response = BuildLoginResponse(user, session.Id);
+            if (!await _repository.TryCreateLoginSessionAsync(session, upgradedPasswordHash, cancellationToken))
+                return Result<LoginUserResponse>.Failure(ErrorType.Unauthorized, "Invalid email or password.");
+
+            response.RefreshToken = refreshToken;
+            response.RefreshTokenExpiresAtUtc = session.ExpiresAt;
+            return Result<LoginUserResponse>.Success(response);
         }
 
         public async Task<Result> DeleteAsync(int id, CancellationToken cancellationToken)
