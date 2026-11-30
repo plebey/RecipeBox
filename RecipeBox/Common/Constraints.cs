@@ -19,5 +19,8 @@
         public const int UserPasswordMinLength = 8;
         public const int UserRoleMaxLength = 25;
 
+        public const int RefreshTokenHashMaxLength = 64;
+        public const int UserAgentMaxLength = 512;
+
     }
 }

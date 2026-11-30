@@ -10,6 +10,7 @@ namespace RecipeBox.Data
         public DbSet<Ingredient> Ingredients { get; set; }
         public DbSet<RecipeIngredient> RecipeIngredients { get; set; }
         public DbSet<User> Users { get; set; }
+        public DbSet<UserSession> UserSessions { get; set; }
 
         public DBContextRecipeBox(DbContextOptions<DBContextRecipeBox> options)
             : base(options)
@@ -107,6 +108,33 @@ namespace RecipeBox.Data
                 .HasMaxLength(Constraints.UserRoleMaxLength)
                 .IsRequired();
 
+            modelBuilder.Entity<UserSession>(session =>
+            {
+                session.HasOne(s => s.User)
+                    .WithMany(u => u.UserSessions)
+                    .HasForeignKey(s => s.UserId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                session.Property(s => s.RefreshTokenHash)
+                    .HasMaxLength(Constraints.RefreshTokenHashMaxLength)
+                    .IsRequired();
+
+                session.Property(s => s.UserAgent)
+                    .HasMaxLength(Constraints.UserAgentMaxLength);
+
+                session.HasIndex(s => s.RefreshTokenHash)
+                    .IsUnique();
+
+                session.HasIndex(s => s.ExpiresAt);
+
+                session.ToTable(t =>
+                {
+                    t.HasCheckConstraint("CK_UserSessions_AuthVersion_Positive", "[AuthVersion] > 0");
+                    t.HasCheckConstraint("CK_UserSessions_Timestamps",
+                        "[LastRefreshedAt] >= [CreatedAt] AND [ExpiresAt] > [LastRefreshedAt] " +
+                        "AND ([RevokedAt] IS NULL OR [RevokedAt] >= [CreatedAt])");
+                });
+            });
         }
     }
 }

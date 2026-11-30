@@ -147,6 +147,56 @@ namespace RecipeBox.Migrations
                     b.ToTable("Users");
                 });
 
+            modelBuilder.Entity("RecipeBox.Models.UserSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("AuthVersion")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("LastRefreshedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<byte[]>("RefreshTokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("varbinary(64)");
+
+                    b.Property<DateTime?>("RevokedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("UserAgent")
+                        .HasMaxLength(512)
+                        .HasColumnType("nvarchar(512)");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.HasIndex("RefreshTokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("UserSessions", t =>
+                        {
+                            t.HasCheckConstraint("CK_UserSessions_AuthVersion_Positive", "[AuthVersion] > 0");
+
+                            t.HasCheckConstraint("CK_UserSessions_Timestamps", "[LastRefreshedAt] >= [CreatedAt] AND [ExpiresAt] > [LastRefreshedAt] AND ([RevokedAt] IS NULL OR [RevokedAt] >= [CreatedAt])");
+                        });
+                });
+
             modelBuilder.Entity("RecipeBox.Models.Recipe", b =>
                 {
                     b.HasOne("RecipeBox.Models.User", "User")
@@ -177,6 +227,17 @@ namespace RecipeBox.Migrations
                     b.Navigation("Recipe");
                 });
 
+            modelBuilder.Entity("RecipeBox.Models.UserSession", b =>
+                {
+                    b.HasOne("RecipeBox.Models.User", "User")
+                        .WithMany("UserSessions")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("RecipeBox.Models.Ingredient", b =>
                 {
                     b.Navigation("RecipeIngredients");
@@ -190,6 +251,8 @@ namespace RecipeBox.Migrations
             modelBuilder.Entity("RecipeBox.Models.User", b =>
                 {
                     b.Navigation("Recipes");
+
+                    b.Navigation("UserSessions");
                 });
 #pragma warning restore 612, 618
         }

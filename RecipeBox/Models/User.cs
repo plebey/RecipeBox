@@ -12,6 +12,7 @@ namespace RecipeBox.Models
         public int AuthVersion { get; private set; } = 1;
         public DateTime CreatedAtUtc { get; init; }
         public List<Recipe> Recipes { get; init; } = new List<Recipe>();
+        public List<UserSession> UserSessions { get; init; } = new List<UserSession>();
 
         private User() { }
         public User(string email, string role)
