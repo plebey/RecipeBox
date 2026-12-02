@@ -1,4 +1,5 @@
 ﻿using Microsoft.IdentityModel.Tokens;
+using RecipeBox.Common;
 using RecipeBox.Models;
 using RecipeBox.Services.Interfaces;
 using System.Globalization;
@@ -15,21 +16,17 @@ namespace RecipeBox.Services
         {
             _configuration = configuration;
         }
-        public (string jwtToken, DateTime expiresAtUtc) GenerateToken(User user, Guid? sessionId = null)
+        public (string jwtToken, DateTime expiresAtUtc) GenerateToken(User user, Guid sessionId)
         {
             var claims = new List<Claim>
             { 
                 new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
                 new Claim(ClaimTypes.Email, user.Email),
                 new Claim(ClaimTypes.Role, user.Role),
-                new Claim(nameof(User.AuthVersion), user.AuthVersion.ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer32)
+                new Claim(nameof(User.AuthVersion), user.AuthVersion.ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer32),
+                new Claim(AccessTokenClaims.SessionId, sessionId.ToString("D")),
+                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("D"))
             };
-
-            if (sessionId is Guid id)
-            {
-                claims.Add(new Claim("SessionId", id.ToString("D")));
-                claims.Add(new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("D")));
-            }
 
             var issuer = _configuration["Jwt:Issuer"] ?? throw new InvalidOperationException("JWT issuer is not configured.");
             var audience = _configuration["Jwt:Audience"] ?? throw new InvalidOperationException("JWT issuer is not configured.");

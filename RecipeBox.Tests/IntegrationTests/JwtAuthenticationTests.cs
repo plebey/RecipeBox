@@ -188,7 +188,7 @@ namespace RecipeBox.Tests.IntegrationTests
         }
 
         [Fact]
-        public async Task ChangePassword_ReturnsUsableJwtAndRevokesTokensOnAllDevices()
+        public async Task ChangePassword_RotatesCurrentSessionAndInvalidatesBothOldPairs()
         {
             await using var factory = new CustomWebAppFactory();
             using var client = factory.CreateClient();
@@ -199,11 +199,14 @@ namespace RecipeBox.Tests.IntegrationTests
             Assert.True((await users.ChangeRoleAsync(id, UserRoles.Admin, CancellationToken.None)).IsSuccess);
             var originalUser = await db.Users.AsNoTracking().SingleAsync(user => user.Id == id);
             var login = await LoginAsync(client, credentials);
-            var configuration = scope.ServiceProvider.GetRequiredService<IConfiguration>();
-            var otherDeviceToken = SignToken(configuration, id, originalUser.AuthVersion.ToString(CultureInfo.InvariantCulture));
-            Assert.NotEqual(login.AccessToken, otherDeviceToken);
+            var otherLogin = await LoginAsync(client, credentials);
+            var sessionId = Guid.Parse(ReadClaim(login.AccessToken, "SessionId"));
+            var oldSession = await db.UserSessions.AsNoTracking().SingleAsync(session => session.Id == sessionId);
             Assert.Equal(HttpStatusCode.OK, await GetUserStatusAsync(client, id, login.AccessToken));
-            Assert.Equal(HttpStatusCode.OK, await GetUserStatusAsync(client, id, otherDeviceToken));
+            Assert.Equal(HttpStatusCode.OK, await GetUserStatusAsync(client, id, otherLogin.AccessToken));
+            var previousExpiry = DateTime.UtcNow.AddMinutes(5);
+            await db.UserSessions.Where(session => session.Id == sessionId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.ExpiresAt, previousExpiry));
             var newPassword = Guid.NewGuid().ToString("N");
 
             using var response = await SendPasswordChangeAsync(client, credentials.Password, newPassword, login.AccessToken);
@@ -211,10 +214,10 @@ namespace RecipeBox.Tests.IntegrationTests
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var replacement = await response.Content.ReadFromJsonAsync<LoginUserResponse>();
             Assert.NotNull(replacement);
-            var replacementJson = await response.Content.ReadAsStringAsync();
-            Assert.DoesNotContain("\"refreshToken\"", replacementJson);
-            Assert.DoesNotContain("\"refreshTokenExpiresAtUtc\"", replacementJson);
-            Assert.Single(await db.UserSessions.Where(session => session.UserId == id).ToListAsync());
+            Assert.NotNull(replacement.RefreshToken);
+            Assert.NotEqual(login.RefreshToken, replacement.RefreshToken);
+            Assert.True(replacement.ExpiresAtUtc > DateTime.UtcNow);
+            Assert.Equal(2, await db.UserSessions.CountAsync(session => session.UserId == id));
             Assert.Equal("Bearer", replacement.TokenType);
             Assert.Equal(credentials.Email, replacement.Email);
             Assert.Equal(UserRoles.Admin, replacement.Role);
@@ -223,11 +226,20 @@ namespace RecipeBox.Tests.IntegrationTests
             Assert.Equal(originalUser.AuthVersion + 1, updatedUser.AuthVersion);
             Assert.Equal(updatedUser.AuthVersion.ToString(CultureInfo.InvariantCulture),
                 ReadClaim(replacement.AccessToken, nameof(User.AuthVersion)));
-            var replacementJwt = new JwtSecurityTokenHandler().ReadJwtToken(replacement.AccessToken);
-            Assert.DoesNotContain(replacementJwt.Claims, claim => claim.Type == "SessionId");
+            Assert.Equal(sessionId, Guid.Parse(ReadClaim(replacement.AccessToken, "SessionId")));
+            var savedSession = await db.UserSessions.AsNoTracking().SingleAsync(session => session.Id == sessionId);
+            Assert.Equal(updatedUser.AuthVersion, savedSession.AuthVersion);
+            Assert.Equal(oldSession.CreatedAt, savedSession.CreatedAt);
+            Assert.Equal(SHA256.HashData(Encoding.UTF8.GetBytes(replacement.RefreshToken)), savedSession.RefreshTokenHash);
+            Assert.Equal(savedSession.LastRefreshedAt.AddDays(30), savedSession.ExpiresAt);
+            Assert.True(savedSession.ExpiresAt > previousExpiry);
+            Assert.Equal(savedSession.ExpiresAt, replacement.RefreshTokenExpiresAtUtc);
             Assert.Equal(HttpStatusCode.OK, await GetUserStatusAsync(client, id, replacement.AccessToken));
             Assert.Equal(HttpStatusCode.Unauthorized, await GetUserStatusAsync(client, id, login.AccessToken));
-            Assert.Equal(HttpStatusCode.Unauthorized, await GetUserStatusAsync(client, id, otherDeviceToken));
+            Assert.Equal(HttpStatusCode.Unauthorized, await GetUserStatusAsync(client, id, otherLogin.AccessToken));
+            Assert.Equal(HttpStatusCode.Unauthorized, await GetRefreshStatusAsync(client, login.RefreshToken));
+            Assert.Equal(HttpStatusCode.Unauthorized, await GetRefreshStatusAsync(client, otherLogin.RefreshToken));
+            Assert.Equal(HttpStatusCode.OK, await GetRefreshStatusAsync(client, replacement.RefreshToken));
 
             using var oldPasswordLogin = await client.PostAsJsonAsync("/api/users/login", credentials);
             Assert.Equal(HttpStatusCode.Unauthorized, oldPasswordLogin.StatusCode);
@@ -250,6 +262,7 @@ namespace RecipeBox.Tests.IntegrationTests
             await using var scope = factory.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
             var originalUser = await db.Users.AsNoTracking().SingleAsync(user => user.Id == id);
+            var originalSession = await db.UserSessions.AsNoTracking().SingleAsync();
             var currentPassword = wrongCurrentPassword ? credentials.Password + "x" : credentials.Password;
 
             using var response = await SendPasswordChangeAsync(client, currentPassword,
@@ -259,6 +272,9 @@ namespace RecipeBox.Tests.IntegrationTests
             var savedUser = await db.Users.AsNoTracking().SingleAsync(user => user.Id == id);
             Assert.Equal(originalUser.PasswordHash, savedUser.PasswordHash);
             Assert.Equal(originalUser.AuthVersion, savedUser.AuthVersion);
+            var savedSession = await db.UserSessions.AsNoTracking().SingleAsync();
+            Assert.Equal(originalSession.RefreshTokenHash, savedSession.RefreshTokenHash);
+            Assert.Equal(originalSession.ExpiresAt, savedSession.ExpiresAt);
         }
 
         [Fact]
@@ -274,7 +290,7 @@ namespace RecipeBox.Tests.IntegrationTests
         }
 
         [Fact]
-        public async Task ChangePassword_WhenDatabaseRejectsUpdate_PreservesHashAndVersion()
+        public async Task ChangePassword_WhenDatabaseRejectsSessionUpdate_RollsBackPasswordAndVersion()
         {
             await using var factory = new CustomWebAppFactory();
             using var client = factory.CreateClient();
@@ -283,11 +299,12 @@ namespace RecipeBox.Tests.IntegrationTests
             await using var scope = factory.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
             var originalUser = await db.Users.AsNoTracking().SingleAsync(user => user.Id == id);
+            var originalSession = await db.UserSessions.AsNoTracking().SingleAsync();
             await db.Database.ExecuteSqlRawAsync("""
-                CREATE TRIGGER RejectPasswordUpdate
-                BEFORE UPDATE OF PasswordHash ON Users
+                CREATE TRIGGER RejectPasswordSessionUpdate
+                BEFORE UPDATE OF RefreshTokenHash ON UserSessions
                 BEGIN
-                    SELECT RAISE(ABORT, 'Simulated password update failure');
+                    SELECT RAISE(ABORT, 'Simulated password session update failure');
                 END;
                 """);
 
@@ -299,6 +316,10 @@ namespace RecipeBox.Tests.IntegrationTests
             var savedUser = await db.Users.AsNoTracking().SingleAsync(user => user.Id == id);
             Assert.Equal(originalUser.PasswordHash, savedUser.PasswordHash);
             Assert.Equal(originalUser.AuthVersion, savedUser.AuthVersion);
+            var savedSession = await db.UserSessions.AsNoTracking().SingleAsync();
+            Assert.Equal(originalSession.AuthVersion, savedSession.AuthVersion);
+            Assert.Equal(originalSession.RefreshTokenHash, savedSession.RefreshTokenHash);
+            Assert.Equal(originalSession.ExpiresAt, savedSession.ExpiresAt);
             Assert.Equal(HttpStatusCode.Forbidden, await GetUserStatusAsync(client, id, login.AccessToken));
         }
 
@@ -311,23 +332,55 @@ namespace RecipeBox.Tests.IntegrationTests
             var login = await LoginAsync(client, credentials);
             await using var scope = factory.Services.CreateAsyncScope();
             var users = scope.ServiceProvider.GetRequiredService<IUserRepository>();
-            var originalUser = await users.GetByIdAsync(id, CancellationToken.None);
-            Assert.NotNull(originalUser);
+            var sessionId = Guid.Parse(ReadClaim(login.AccessToken, "SessionId"));
+            var stale = await users.GetCurrentSessionAsync(id, 1, sessionId, CancellationToken.None);
+            Assert.NotNull(stale);
             using var response = await SendPasswordChangeAsync(client, credentials.Password,
                 Guid.NewGuid().ToString("N"), login.AccessToken);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var changedUser = await users.GetByIdAsync(id, CancellationToken.None);
             Assert.NotNull(changedUser);
 
-            Assert.False(await users.TryUpdatePasswordHashAsync(id, originalUser.AuthVersion, originalUser.PasswordHash,
-                incrementAuthVersion: true, CancellationToken.None));
-            Assert.False(await users.TryUpdatePasswordHashAsync(id, originalUser.AuthVersion, originalUser.PasswordHash,
-                incrementAuthVersion: false, CancellationToken.None));
+            var now = DateTime.UtcNow;
+            Assert.False(await users.TryChangePasswordAsync(stale, stale.User.PasswordHash,
+                RandomNumberGenerator.GetBytes(32), now, now.AddDays(30), CancellationToken.None));
+            Assert.False(await users.TryCreateLoginSessionAsync(stale, stale.User.PasswordHash, CancellationToken.None));
+            Assert.False(await users.TryRotateRefreshTokenAsync(stale, RandomNumberGenerator.GetBytes(32),
+                now, now.AddDays(30), CancellationToken.None));
 
             var finalUser = await users.GetByIdAsync(id, CancellationToken.None);
             Assert.NotNull(finalUser);
             Assert.Equal(changedUser.PasswordHash, finalUser.PasswordHash);
-            Assert.Equal(originalUser.AuthVersion + 1, finalUser.AuthVersion);
+            Assert.Equal(stale.AuthVersion + 1, finalUser.AuthVersion);
+        }
+
+        [Fact]
+        public async Task ChangePassword_WithSnapshotBeforeRefresh_RollsBackAndPreservesRotatedHash()
+        {
+            await using var factory = new CustomWebAppFactory();
+            using var client = factory.CreateClient();
+            var (id, credentials) = await RegisterAsync(client);
+            var login = await LoginAsync(client, credentials);
+            await using var scope = factory.Services.CreateAsyncScope();
+            var users = scope.ServiceProvider.GetRequiredService<IUserRepository>();
+            var sessionId = Guid.Parse(ReadClaim(login.AccessToken, "SessionId"));
+            var stale = await users.GetCurrentSessionAsync(id, 1, sessionId, CancellationToken.None);
+            Assert.NotNull(stale);
+            using var refresh = await client.PostAsJsonAsync("/api/users/refresh",
+                new RefreshTokenRequest { RefreshToken = login.RefreshToken });
+            Assert.Equal(HttpStatusCode.OK, refresh.StatusCode);
+            var pair = await refresh.Content.ReadFromJsonAsync<LoginUserResponse>();
+            Assert.NotNull(pair?.RefreshToken);
+            var now = DateTime.UtcNow;
+
+            Assert.False(await users.TryChangePasswordAsync(stale, "different-hash", RandomNumberGenerator.GetBytes(32),
+                now, now.AddDays(30), CancellationToken.None));
+
+            var current = await users.GetCurrentSessionAsync(id, stale.AuthVersion, sessionId, CancellationToken.None);
+            Assert.NotNull(current);
+            Assert.Equal(stale.User.PasswordHash, current.User.PasswordHash);
+            Assert.Equal(SHA256.HashData(Encoding.UTF8.GetBytes(pair.RefreshToken)), current.RefreshTokenHash);
+            Assert.Equal(HttpStatusCode.OK, await GetRefreshStatusAsync(client, pair.RefreshToken));
         }
 
         [Fact]
@@ -372,12 +425,14 @@ namespace RecipeBox.Tests.IntegrationTests
             var blockedUser = await db.Users.AsNoTracking().SingleAsync(user => user.Id == id);
             Assert.True(blockedUser.IsBlocked);
             Assert.Equal(3, blockedUser.AuthVersion);
-            var (matchingVersionToken, _) = tokens.GenerateToken(blockedUser);
+            await db.UserSessions.ExecuteUpdateAsync(setters => setters.SetProperty(session => session.AuthVersion, blockedUser.AuthVersion));
+            var (matchingVersionToken, _) = tokens.GenerateToken(blockedUser, Guid.Parse(ReadClaim(originalLogin.AccessToken, "SessionId")));
             Assert.Equal(HttpStatusCode.Unauthorized, await GetUserStatusAsync(client, id, matchingVersionToken));
             Assert.Equal(HttpStatusCode.Unauthorized, await GetUserStatusAsync(client, id, originalLogin.AccessToken));
 
             Assert.True((await users.ChangeBlockStatusAsync(id, false, CancellationToken.None)).IsSuccess);
             Assert.Equal(HttpStatusCode.Unauthorized, await GetUserStatusAsync(client, id, originalLogin.AccessToken));
+            await db.UserSessions.ExecuteUpdateAsync(setters => setters.SetProperty(session => session.AuthVersion, 2));
             var newLogin = await LoginAsync(client, credentials);
             Assert.Equal("3", ReadClaim(newLogin.AccessToken, nameof(User.AuthVersion)));
             Assert.Equal(HttpStatusCode.OK, await GetUserStatusAsync(client, id, newLogin.AccessToken));
@@ -413,12 +468,83 @@ namespace RecipeBox.Tests.IntegrationTests
         {
             await using var factory = new CustomWebAppFactory();
             using var client = factory.CreateClient();
-            var (id, _) = await RegisterAsync(client);
+            var (id, credentials) = await RegisterAsync(client);
             await using var scope = factory.Services.CreateAsyncScope();
             var users = scope.ServiceProvider.GetRequiredService<IUserService>();
             Assert.True((await users.ChangeRoleAsync(id, UserRoles.Admin, CancellationToken.None)).IsSuccess);
             var configuration = scope.ServiceProvider.GetRequiredService<IConfiguration>();
-            var token = SignToken(configuration, includeUserId ? id : null, authVersion);
+            var login = await LoginAsync(client, credentials);
+            var token = SignToken(configuration, includeUserId ? id : null, authVersion,
+                ReadClaim(login.AccessToken, "SessionId"));
+
+            Assert.Equal(HttpStatusCode.Unauthorized, await GetUserStatusAsync(client, id, token));
+        }
+
+        [Theory]
+        [InlineData("revoked")]
+        [InlineData("expired")]
+        [InlineData("deleted")]
+        [InlineData("stale session version")]
+        public async Task Jwt_IsRejectedAfterItsSessionBecomesInvalid(string state)
+        {
+            await using var factory = new CustomWebAppFactory();
+            using var client = factory.CreateClient();
+            var (id, credentials) = await RegisterAsync(client);
+            await using var scope = factory.Services.CreateAsyncScope();
+            var users = scope.ServiceProvider.GetRequiredService<IUserRepository>();
+            var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
+            Assert.True(await users.UpdateRoleAsync(id, UserRoles.Admin, CancellationToken.None));
+            var login = await LoginAsync(client, credentials);
+            var expiry = (await db.UserSessions.AsNoTracking().SingleAsync()).ExpiresAt;
+
+            Assert.Equal(HttpStatusCode.OK, await GetUserStatusAsync(client, id, login.AccessToken));
+            Assert.Equal(expiry, (await db.UserSessions.AsNoTracking().SingleAsync()).ExpiresAt);
+
+            var now = DateTime.UtcNow;
+            switch (state)
+            {
+                case "revoked":
+                    await db.UserSessions.ExecuteUpdateAsync(setters => setters.SetProperty(session => session.RevokedAt, now));
+                    break;
+                case "expired":
+                    await db.UserSessions.ExecuteUpdateAsync(setters => setters
+                        .SetProperty(session => session.CreatedAt, now.AddDays(-2))
+                        .SetProperty(session => session.LastRefreshedAt, now.AddDays(-2))
+                        .SetProperty(session => session.ExpiresAt, now.AddDays(-1)));
+                    break;
+                case "deleted":
+                    await db.UserSessions.ExecuteDeleteAsync();
+                    break;
+                case "stale session version":
+                    await db.UserSessions.ExecuteUpdateAsync(setters => setters.SetProperty(session => session.AuthVersion, 1));
+                    break;
+            }
+
+            Assert.Equal(HttpStatusCode.Unauthorized, await GetUserStatusAsync(client, id, login.AccessToken));
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("malformed")]
+        [InlineData("00000000-0000-0000-0000-000000000000")]
+        [InlineData("fe8aed6c-35b1-44ba-ab19-19abe671161d")]
+        [InlineData("other user")]
+        public async Task SignedJwt_WithInvalidSessionId_IsRejected(string? sessionId)
+        {
+            await using var factory = new CustomWebAppFactory();
+            using var client = factory.CreateClient();
+            var (id, _) = await RegisterAsync(client);
+            await using var scope = factory.Services.CreateAsyncScope();
+            var users = scope.ServiceProvider.GetRequiredService<IUserRepository>();
+            Assert.True(await users.UpdateRoleAsync(id, UserRoles.Admin, CancellationToken.None));
+            if (sessionId == "other user")
+            {
+                var (otherId, credentials) = await RegisterAsync(client);
+                Assert.True(await users.UpdateRoleAsync(otherId, UserRoles.Admin, CancellationToken.None));
+                sessionId = ReadClaim((await LoginAsync(client, credentials)).AccessToken, "SessionId");
+            }
+            var configuration = scope.ServiceProvider.GetRequiredService<IConfiguration>();
+            var token = SignToken(configuration, id, "2", sessionId);
 
             Assert.Equal(HttpStatusCode.Unauthorized, await GetUserStatusAsync(client, id, token));
         }
@@ -501,13 +627,21 @@ namespace RecipeBox.Tests.IntegrationTests
             return new JwtSecurityTokenHandler().ReadJwtToken(token).Claims.Single(claim => claim.Type == type).Value;
         }
 
-        private static string SignToken(IConfiguration configuration, int? userId, string? authVersion)
+        private static async Task<HttpStatusCode> GetRefreshStatusAsync(HttpClient client, string? token)
+        {
+            using var response = await client.PostAsJsonAsync("/api/users/refresh", new RefreshTokenRequest { RefreshToken = token });
+            return response.StatusCode;
+        }
+
+        private static string SignToken(IConfiguration configuration, int? userId, string? authVersion, string? sessionId)
         {
             var claims = new List<Claim> { new(ClaimTypes.Role, UserRoles.Admin) };
             if (userId is int id)
                 claims.Add(new Claim(ClaimTypes.NameIdentifier, id.ToString(CultureInfo.InvariantCulture)));
             if (authVersion is not null)
                 claims.Add(new Claim(nameof(User.AuthVersion), authVersion));
+            if (sessionId is not null)
+                claims.Add(new Claim("SessionId", sessionId));
 
             var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(configuration["Jwt:Key"]!));
             var token = new JwtSecurityToken(configuration["Jwt:Issuer"], configuration["Jwt:Audience"], claims,

@@ -16,6 +16,8 @@ namespace RecipeBox.Tests.UnitTests
         private const string OriginalHash = "original-hash";
         private const string NewHash = "new-hash";
         private readonly User _user = new("tester@example.test", UserRoles.User) { Id = UserId, PasswordHash = OriginalHash };
+        private readonly Guid _sessionId = Guid.NewGuid();
+        private readonly UserSession _session;
         private readonly ChangePasswordRequest _request = new()
         {
             CurrentPassword = Guid.NewGuid().ToString("N"),
@@ -29,9 +31,13 @@ namespace RecipeBox.Tests.UnitTests
 
         public UserPasswordChangeTests()
         {
+            _session = new UserSession { Id = _sessionId, UserId = UserId, AuthVersion = 1, User = _user, RefreshTokenHash = [1] };
             _currentUser.SetupGet(user => user.IsAuthenticated).Returns(true);
             _currentUser.SetupGet(user => user.UserId).Returns(UserId);
-            _repository.Setup(repo => repo.GetByIdAsync(UserId, CancellationToken.None)).ReturnsAsync(_user);
+            _currentUser.SetupGet(user => user.AuthVersion).Returns(1);
+            _currentUser.SetupGet(user => user.SessionId).Returns(_sessionId);
+            _repository.Setup(repo => repo.GetCurrentSessionAsync(UserId, 1, _sessionId, CancellationToken.None))
+                .ReturnsAsync(_session);
             _hasher.Setup(hasher => hasher.VerifyHashedPassword(_user, OriginalHash, _request.CurrentPassword))
                 .Returns(PasswordVerificationResult.Success);
             var configuration = new ConfigurationBuilder()
@@ -48,11 +54,12 @@ namespace RecipeBox.Tests.UnitTests
             _request.NewPassword = new string('n', length);
             var save = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _hasher.Setup(hasher => hasher.HashPassword(_user, _request.NewPassword)).Returns(NewHash);
-            _repository.Setup(repo => repo.TryUpdatePasswordHashAsync(UserId, 1, NewHash, true, CancellationToken.None))
+            _repository.Setup(repo => repo.TryChangePasswordAsync(_session, NewHash, It.IsAny<byte[]>(),
+                It.IsAny<DateTime>(), It.IsAny<DateTime>(), CancellationToken.None))
                 .Returns(save.Task);
             var expiresAt = DateTime.UtcNow.AddMinutes(5);
             _tokens.Setup(tokens => tokens.GenerateToken(It.Is<User>(user =>
-                user.Id == UserId && user.AuthVersion == 2 && user.PasswordHash == NewHash), null))
+                user.Id == UserId && user.AuthVersion == 2 && user.PasswordHash == NewHash), _sessionId))
                 .Returns(("replacement-token", expiresAt));
 
             var pendingResult = _service.ChangePasswordAsync(_request, CancellationToken.None);
@@ -60,7 +67,7 @@ namespace RecipeBox.Tests.UnitTests
             Assert.False(pendingResult.IsCompleted);
             Assert.Equal(1, _user.AuthVersion);
             Assert.Equal(OriginalHash, _user.PasswordHash);
-            _tokens.Verify(tokens => tokens.GenerateToken(It.IsAny<User>(), It.IsAny<Guid?>()), Times.Never);
+            _tokens.Verify(tokens => tokens.GenerateToken(It.IsAny<User>(), It.IsAny<Guid>()), Times.Never);
             save.SetResult(true);
             var result = await pendingResult;
 
@@ -69,8 +76,9 @@ namespace RecipeBox.Tests.UnitTests
             Assert.Equal("replacement-token", result.Value.AccessToken);
             Assert.Equal(expiresAt, result.Value.ExpiresAtUtc);
             Assert.Equal(2, _user.AuthVersion);
-            _repository.Verify(repo => repo.TryUpdatePasswordHashAsync(UserId, 1, NewHash, true, CancellationToken.None),
-                Times.Once);
+            Assert.NotNull(result.Value.RefreshToken);
+            _repository.Verify(repo => repo.TryChangePasswordAsync(_session, NewHash, It.Is<byte[]>(hash => hash.Length == 32),
+                It.IsAny<DateTime>(), It.IsAny<DateTime>(), CancellationToken.None), Times.Once);
         }
 
         [Fact]
@@ -109,17 +117,15 @@ namespace RecipeBox.Tests.UnitTests
 
             await AssertRejectedBeforeWriteAsync(ErrorType.Unauthorized);
 
-            _repository.Verify(repo => repo.GetByIdAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+            _repository.Verify(repo => repo.GetCurrentSessionAsync(It.IsAny<int>(), It.IsAny<int>(),
+                It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
         }
 
-        [Theory]
-        [InlineData(true)]
-        [InlineData(false)]
-        public async Task ChangePassword_WithMissingOrBlockedUser_IsRejected(bool exists)
+        [Fact]
+        public async Task ChangePassword_WithoutCurrentSession_IsRejected()
         {
-            _user.IsBlocked = true;
-            _repository.Setup(repo => repo.GetByIdAsync(UserId, CancellationToken.None))
-                .ReturnsAsync(exists ? _user : null);
+            _repository.Setup(repo => repo.GetCurrentSessionAsync(UserId, 1, _sessionId, CancellationToken.None))
+                .ReturnsAsync((UserSession?)null);
 
             await AssertRejectedBeforeWriteAsync(ErrorType.Unauthorized);
 
@@ -131,7 +137,8 @@ namespace RecipeBox.Tests.UnitTests
         public async Task ChangePassword_WhenVersionChangePreventsSaving_LeavesUserAndTokenUntouched()
         {
             _hasher.Setup(hasher => hasher.HashPassword(_user, _request.NewPassword)).Returns(NewHash);
-            _repository.Setup(repo => repo.TryUpdatePasswordHashAsync(UserId, 1, NewHash, true, CancellationToken.None))
+            _repository.Setup(repo => repo.TryChangePasswordAsync(_session, NewHash, It.IsAny<byte[]>(),
+                It.IsAny<DateTime>(), It.IsAny<DateTime>(), CancellationToken.None))
                 .ReturnsAsync(false);
 
             var result = await _service.ChangePasswordAsync(_request, CancellationToken.None);
@@ -141,7 +148,7 @@ namespace RecipeBox.Tests.UnitTests
             Assert.Null(result.Value);
             Assert.Equal(OriginalHash, _user.PasswordHash);
             Assert.Equal(1, _user.AuthVersion);
-            _tokens.Verify(tokens => tokens.GenerateToken(It.IsAny<User>(), It.IsAny<Guid?>()), Times.Never);
+            _tokens.Verify(tokens => tokens.GenerateToken(It.IsAny<User>(), It.IsAny<Guid>()), Times.Never);
         }
 
         [Theory]
@@ -156,7 +163,7 @@ namespace RecipeBox.Tests.UnitTests
             _repository.Setup(repo => repo.TryCreateLoginSessionAsync(
                 It.Is<UserSession>(session => session.UserId == UserId && session.AuthVersion == 1),
                 NewHash, CancellationToken.None)).ReturnsAsync(saved);
-            _tokens.Setup(tokens => tokens.GenerateToken(_user, It.IsAny<Guid?>()))
+            _tokens.Setup(tokens => tokens.GenerateToken(_user, It.IsAny<Guid>()))
                 .Returns(("login-token", DateTime.UtcNow.AddMinutes(5)));
 
             var result = await _service.LoginAsync(new LoginUserRequest
@@ -182,9 +189,9 @@ namespace RecipeBox.Tests.UnitTests
             Assert.Equal(error, result.ErrorType);
             Assert.Null(result.Value);
             _hasher.Verify(hasher => hasher.HashPassword(It.IsAny<User>(), It.IsAny<string>()), Times.Never);
-            _repository.Verify(repo => repo.TryUpdatePasswordHashAsync(It.IsAny<int>(), It.IsAny<int>(),
-                It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
-            _tokens.Verify(tokens => tokens.GenerateToken(It.IsAny<User>(), It.IsAny<Guid?>()), Times.Never);
+            _repository.Verify(repo => repo.TryChangePasswordAsync(It.IsAny<UserSession>(), It.IsAny<string>(),
+                It.IsAny<byte[]>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
+            _tokens.Verify(tokens => tokens.GenerateToken(It.IsAny<User>(), It.IsAny<Guid>()), Times.Never);
         }
     }
 }

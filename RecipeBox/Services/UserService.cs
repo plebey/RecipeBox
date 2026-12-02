@@ -133,7 +133,7 @@ namespace RecipeBox.Services
 
         }
 
-        private LoginUserResponse BuildLoginResponse(User user, Guid? sessionId = null)
+        private LoginUserResponse BuildTokenResponse(User user, Guid sessionId, string refreshToken, DateTime refreshExpiresAtUtc)
         {
             var (jwtToken, expiresAtUtc) = _jwtTokenService.GenerateToken(user, sessionId);
             return new LoginUserResponse()
@@ -141,7 +141,9 @@ namespace RecipeBox.Services
                 AccessToken = jwtToken,
                 Email = user.Email,
                 ExpiresAtUtc = expiresAtUtc,
-                Role = user.Role
+                Role = user.Role,
+                RefreshToken = refreshToken,
+                RefreshTokenExpiresAtUtc = refreshExpiresAtUtc
             };
         }
 
@@ -201,12 +203,10 @@ namespace RecipeBox.Services
                     : userAgent[..Math.Min(userAgent.Length, Constraints.UserAgentMaxLength)]
             };
 
-            var response = BuildLoginResponse(user, session.Id);
+            var response = BuildTokenResponse(user, session.Id, refreshToken, session.ExpiresAt);
             if (!await _repository.TryCreateLoginSessionAsync(session, upgradedPasswordHash, cancellationToken))
                 return Result<LoginUserResponse>.Failure(ErrorType.Unauthorized, "Invalid email or password.");
 
-            response.RefreshToken = refreshToken;
-            response.RefreshTokenExpiresAtUtc = session.ExpiresAt;
             return Result<LoginUserResponse>.Success(response);
         }
 
@@ -226,10 +226,7 @@ namespace RecipeBox.Services
             if (!await _repository.TryRotateRefreshTokenAsync(session, newTokenHash, refreshedAt, expiresAt, cancellationToken))
                 return InvalidRefreshToken();
 
-            var response = BuildLoginResponse(session.User, session.Id);
-            response.RefreshToken = newRefreshToken;
-            response.RefreshTokenExpiresAtUtc = expiresAt;
-            return Result<LoginUserResponse>.Success(response);
+            return Result<LoginUserResponse>.Success(BuildTokenResponse(session.User, session.Id, newRefreshToken, expiresAt));
         }
 
         private static Result<LoginUserResponse> InvalidRefreshToken()
@@ -274,13 +271,17 @@ namespace RecipeBox.Services
         public async Task<Result<LoginUserResponse>> ChangePasswordAsync(ChangePasswordRequest request,
             CancellationToken cancellationToken)
         {
-            if (!_currentUserService.IsAuthenticated || _currentUserService.UserId is not int id || id <= 0)
+            if (!_currentUserService.IsAuthenticated ||
+                _currentUserService.UserId is not int id ||
+                _currentUserService.AuthVersion is not int authVersion ||
+                _currentUserService.SessionId is not Guid sessionId)
                 return Result<LoginUserResponse>.Failure(ErrorType.Unauthorized, "Invalid current user.");
 
-            var user = await _repository.GetByIdAsync(id, cancellationToken);
-            if (user is null || user.IsBlocked)
+            var session = await _repository.GetCurrentSessionAsync(id, authVersion, sessionId, cancellationToken);
+            if (session is null)
                 return Result<LoginUserResponse>.Failure(ErrorType.Unauthorized, "Invalid current user.");
 
+            var user = session.User;
             if (string.IsNullOrWhiteSpace(request.CurrentPassword) ||
                 request.CurrentPassword.Length > Constraints.UserPasswordMaxLength ||
                 _passwordHasher.VerifyHashedPassword(user, user.PasswordHash, request.CurrentPassword) == PasswordVerificationResult.Failed)
@@ -298,14 +299,17 @@ namespace RecipeBox.Services
                 return Result<LoginUserResponse>.Failure(ErrorType.Validation, "New password must differ from the current password.");
 
             var passwordHash = _passwordHasher.HashPassword(user, request.NewPassword);
-            if (!await _repository.TryUpdatePasswordHashAsync(id, user.AuthVersion, passwordHash,
-                incrementAuthVersion: true, cancellationToken))
+            var (refreshToken, refreshTokenHash) = RefreshTokenGenerator.Generate();
+            var refreshedAt = DateTime.UtcNow;
+            var expiresAt = refreshedAt.AddDays(GetRefreshTokenIdleDays());
+            if (!await _repository.TryChangePasswordAsync(session, passwordHash, refreshTokenHash, refreshedAt,
+                expiresAt, cancellationToken))
             {
-                return Result<LoginUserResponse>.Failure(ErrorType.Conflict, "Account changed while updating the password.");
+                return Result<LoginUserResponse>.Failure(ErrorType.Conflict, "Account or session changed while updating the password.");
             }
 
             user.ApplyPasswordChange(passwordHash);
-            return Result<LoginUserResponse>.Success(BuildLoginResponse(user));
+            return Result<LoginUserResponse>.Success(BuildTokenResponse(user, sessionId, refreshToken, expiresAt));
         }
 
         public async Task<Result> ChangeRoleAsync(int id, string newRole, CancellationToken cancellationToken)

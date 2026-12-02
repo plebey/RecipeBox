@@ -1,8 +1,8 @@
 ﻿using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
+using RecipeBox.Common;
 using RecipeBox.Models;
 using RecipeBox.Repository.Interfaces;
-using System.Globalization;
 using System.Security.Claims;
 using System.Text;
 
@@ -52,24 +52,20 @@ namespace RecipeBox.Extensions
 
         private static async Task ValidateUserTokenAsync(TokenValidatedContext context)
         {
-            if (!TryReadPositiveIntClaim(context.Principal, ClaimTypes.NameIdentifier, out var userId) ||
-                !TryReadPositiveIntClaim(context.Principal, nameof(User.AuthVersion), out var authVersion))
+            if (AccessTokenClaims.ReadPositiveInt(context.Principal, ClaimTypes.NameIdentifier) is not int userId ||
+                AccessTokenClaims.ReadPositiveInt(context.Principal, nameof(User.AuthVersion)) is not int authVersion ||
+                AccessTokenClaims.ReadSessionId(context.Principal) is not Guid sessionId)
             {
                 context.Fail("Invalid access token.");
                 return;
             }
 
             var users = context.HttpContext.RequestServices.GetRequiredService<IUserRepository>();
-            if (!await users.IsTokenCurrentAsync(userId, authVersion, context.HttpContext.RequestAborted))
+            if (!await users.IsSessionCurrentAsync(userId, authVersion, sessionId, context.HttpContext.RequestAborted))
             {
                 context.Fail("Invalid access token.");
             }
         }
 
-        private static bool TryReadPositiveIntClaim(ClaimsPrincipal? principal, string claimType, out int value)
-        {
-            return int.TryParse(principal?.FindFirst(claimType)?.Value,
-                NumberStyles.None, CultureInfo.InvariantCulture, out value) && value > 0;
-        }
     }
 }

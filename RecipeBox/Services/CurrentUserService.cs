@@ -1,4 +1,6 @@
-﻿using RecipeBox.Services.Interfaces;
+﻿using RecipeBox.Common;
+using RecipeBox.Models;
+using RecipeBox.Services.Interfaces;
 using System.Security.Claims;
 
 namespace RecipeBox.Services
@@ -12,22 +14,9 @@ namespace RecipeBox.Services
             _httpContextAccessor = httpContextAccessor;
         }
 
-        public int? UserId
-        {
-            get
-            {
-                var value = _httpContextAccessor
-                    .HttpContext?
-                    .User
-                    .FindFirst(ClaimTypes.NameIdentifier)?
-                    .Value;
-
-                if (int.TryParse(value, out var userId))
-                    return userId;
-
-                return null;
-            }
-        }
+        public int? UserId => AccessTokenClaims.ReadPositiveInt(_httpContextAccessor.HttpContext?.User, ClaimTypes.NameIdentifier);
+        public int? AuthVersion => AccessTokenClaims.ReadPositiveInt(_httpContextAccessor.HttpContext?.User, nameof(User.AuthVersion));
+        public Guid? SessionId => AccessTokenClaims.ReadSessionId(_httpContextAccessor.HttpContext?.User);
 
         public string? Role
         {

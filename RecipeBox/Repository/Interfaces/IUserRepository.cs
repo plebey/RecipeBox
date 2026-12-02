@@ -8,7 +8,8 @@ namespace RecipeBox.Repository.Interfaces
         Task<PagedResult<User>> GetAllAsync(CancellationToken cancellationToken, int page, int pageSize, string? name);
         Task<User?> GetByIdAsync(int id, CancellationToken cancellationToken);
         Task<User?> GetByEmailAsync(string email, CancellationToken cancellationToken);
-        Task<bool> IsTokenCurrentAsync(int id, int authVersion, CancellationToken cancellationToken);
+        Task<bool> IsSessionCurrentAsync(int userId, int authVersion, Guid sessionId, CancellationToken cancellationToken);
+        Task<UserSession?> GetCurrentSessionAsync(int userId, int authVersion, Guid sessionId, CancellationToken cancellationToken);
         Task<bool> TryCreateLoginSessionAsync(UserSession session, string? upgradedPasswordHash,
             CancellationToken cancellationToken);
         Task<UserSession?> GetActiveSessionByRefreshTokenHashAsync(byte[] tokenHash, CancellationToken cancellationToken);
@@ -17,8 +18,8 @@ namespace RecipeBox.Repository.Interfaces
         Task<User> CreateAsync(User user, CancellationToken cancellationToken);
         Task<bool> UpdateRoleAsync(int id, string role, CancellationToken cancellationToken);
         Task<bool> UpdateBlockStatusAsync(int id, bool isBlocked, CancellationToken cancellationToken);
-        Task<bool> TryUpdatePasswordHashAsync(int id, int expectedAuthVersion, string passwordHash,
-            bool incrementAuthVersion, CancellationToken cancellationToken);
+        Task<bool> TryChangePasswordAsync(UserSession session, string passwordHash, byte[] refreshTokenHash,
+            DateTime refreshedAtUtc, DateTime expiresAtUtc, CancellationToken cancellationToken);
         Task<bool> DeleteAsync(int id, CancellationToken cancellationToken);
         
     }

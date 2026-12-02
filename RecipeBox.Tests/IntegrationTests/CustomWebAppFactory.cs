@@ -13,7 +13,6 @@ using RecipeBox.Data;
 using RecipeBox.DTOs.User;
 using RecipeBox.Models;
 using RecipeBox.Repository.Interfaces;
-using RecipeBox.Services.Interfaces;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -101,16 +100,16 @@ namespace RecipeBox.Tests.IntegrationTests
         public async Task<HttpClient> CreateAuthenticatedClientAsync(string role = UserRoles.User)
         {
             await using var scope = Services.CreateAsyncScope();
-            var tokens = scope.ServiceProvider.GetRequiredService<IJwtTokenService>();
             var users = scope.ServiceProvider.GetRequiredService<IUserRepository>();
             var hasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher<User>>();
             var user = new User($"tester-{Guid.NewGuid():N}@example.test", role);
-            user.PasswordHash = hasher.HashPassword(user, Guid.NewGuid().ToString("N"));
+            var password = Guid.NewGuid().ToString("N");
+            user.PasswordHash = hasher.HashPassword(user, password);
             await users.CreateAsync(user, CancellationToken.None);
-            var (token, _) = tokens.GenerateToken(user);
 
             var client = CreateClient();
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            var login = await LoginAsync(client, new LoginUserRequest { Email = user.Email, Password = password });
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login.AccessToken);
             return client;
         }
     }
