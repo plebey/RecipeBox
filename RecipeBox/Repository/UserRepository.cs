@@ -1,6 +1,7 @@
 ﻿using Microsoft.EntityFrameworkCore;
 using RecipeBox.Data;
 using RecipeBox.DTOs;
+using RecipeBox.DTOs.User;
 using RecipeBox.Models;
 using RecipeBox.Repository.Interfaces;
 using System.Data;
@@ -86,6 +87,47 @@ namespace RecipeBox.Repository
         private IQueryable<UserSession> CurrentSession(int userId, int authVersion, Guid sessionId) =>
             ActiveSessions().Where(session =>
                 session.Id == sessionId && session.UserId == userId && session.AuthVersion == authVersion);
+
+        public Task<List<UserSessionResponse>> ListActiveSessionsAsync(int userId, int authVersion, Guid currentSessionId,
+            CancellationToken cancellationToken)
+        {
+            return ActiveSessions().AsNoTracking()
+                .Where(session => session.UserId == userId && session.AuthVersion == authVersion)
+                .OrderByDescending(session => session.LastRefreshedAt)
+                .ThenBy(session => session.Id)
+                .Select(session => new UserSessionResponse
+                {
+                    Id = session.Id,
+                    CreatedAt = DateTime.SpecifyKind(session.CreatedAt, DateTimeKind.Utc),
+                    LastRefreshedAt = DateTime.SpecifyKind(session.LastRefreshedAt, DateTimeKind.Utc),
+                    ExpiresAt = DateTime.SpecifyKind(session.ExpiresAt, DateTimeKind.Utc),
+                    UserAgent = session.UserAgent,
+                    IsCurrent = session.Id == currentSessionId
+                })
+                .ToListAsync(cancellationToken);
+        }
+
+        public async Task<bool> RevokeSessionAsync(int userId, Guid sessionId, CancellationToken cancellationToken)
+        {
+            var sessions = _context.UserSessions.Where(session => session.UserId == userId && session.Id == sessionId);
+            return await SetRevokedAtAsync(sessions, cancellationToken) == 1;
+        }
+
+        public Task RevokeOtherSessionsAsync(int userId, int authVersion, Guid currentSessionId,
+            CancellationToken cancellationToken)
+        {
+            var sessions = ActiveSessions().Where(session =>
+                session.UserId == userId && session.AuthVersion == authVersion && session.Id != currentSessionId);
+            return SetRevokedAtAsync(sessions, cancellationToken);
+        }
+
+        private static Task<int> SetRevokedAtAsync(IQueryable<UserSession> sessions, CancellationToken cancellationToken)
+        {
+            var now = DateTime.UtcNow;
+            // Preserve the first revocation and satisfy the timestamp constraint for newly created sessions.
+            return sessions.ExecuteUpdateAsync(setters => setters.SetProperty(session => session.RevokedAt,
+                session => session.RevokedAt ?? (session.CreatedAt > now ? session.CreatedAt : now)), cancellationToken);
+        }
 
         public Task<UserSession?> GetActiveSessionByRefreshTokenHashAsync(byte[] tokenHash, CancellationToken cancellationToken)
         {

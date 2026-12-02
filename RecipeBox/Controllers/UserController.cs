@@ -86,6 +86,38 @@ namespace RecipeBox.Controllers
             return HandleError(res.ErrorType, res.ErrorMsg);
         }
 
+        [Authorize]
+        [HttpPost("logout")]
+        public async Task<IActionResult> Logout(CancellationToken cancellationToken)
+        {
+            var res = await _userService.LogoutAsync(cancellationToken);
+            return res.IsSuccess ? NoContent() : HandleError(res.ErrorType, res.ErrorMsg!);
+        }
+
+        [Authorize]
+        [HttpPost("logout-others")]
+        public async Task<IActionResult> LogoutOthers(CancellationToken cancellationToken)
+        {
+            var res = await _userService.LogoutOthersAsync(cancellationToken);
+            return res.IsSuccess ? NoContent() : HandleError(res.ErrorType, res.ErrorMsg!);
+        }
+
+        [Authorize]
+        [HttpGet("sessions")]
+        public async Task<IActionResult> GetSessions(CancellationToken cancellationToken)
+        {
+            var res = await _userService.GetSessionsAsync(cancellationToken);
+            return res.IsSuccess ? Ok(res.Value) : HandleError(res.ErrorType, res.ErrorMsg!);
+        }
+
+        [Authorize]
+        [HttpDelete("sessions/{id:guid}")]
+        public async Task<IActionResult> RevokeSession(Guid id, CancellationToken cancellationToken)
+        {
+            var res = await _userService.RevokeSessionAsync(id, cancellationToken);
+            return res.IsSuccess ? NoContent() : HandleError(res.ErrorType, res.ErrorMsg!);
+        }
+
         /*
         [HttpGet]
         public async Task<IActionResult> GetAll(CancellationToken cancellationToken, [FromQuery] string? name, [FromQuery] int page = 1, [FromQuery] int pageSize = 20)

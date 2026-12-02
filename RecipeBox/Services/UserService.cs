@@ -234,6 +234,55 @@ namespace RecipeBox.Services
             return Result<LoginUserResponse>.Failure(ErrorType.Unauthorized, "Invalid refresh token.");
         }
 
+        private (int UserId, int AuthVersion, Guid SessionId)? GetSessionIdentity()
+        {
+            if (!_currentUserService.IsAuthenticated ||
+                _currentUserService.UserId is not int userId ||
+                _currentUserService.AuthVersion is not int authVersion ||
+                _currentUserService.SessionId is not Guid sessionId)
+                return null;
+
+            return (userId, authVersion, sessionId);
+        }
+
+        public async Task<Result> LogoutAsync(CancellationToken cancellationToken)
+        {
+            if (GetSessionIdentity() is not { } current)
+                return Result.Failure(ErrorType.Unauthorized, "Invalid current user.");
+
+            await _repository.RevokeSessionAsync(current.UserId, current.SessionId, cancellationToken);
+            return Result.Success();
+        }
+
+        public async Task<Result> LogoutOthersAsync(CancellationToken cancellationToken)
+        {
+            if (GetSessionIdentity() is not { } current)
+                return Result.Failure(ErrorType.Unauthorized, "Invalid current user.");
+
+            await _repository.RevokeOtherSessionsAsync(current.UserId, current.AuthVersion, current.SessionId, cancellationToken);
+            return Result.Success();
+        }
+
+        public async Task<Result<List<UserSessionResponse>>> GetSessionsAsync(CancellationToken cancellationToken)
+        {
+            if (GetSessionIdentity() is not { } current)
+                return Result<List<UserSessionResponse>>.Failure(ErrorType.Unauthorized, "Invalid current user.");
+
+            var sessions = await _repository.ListActiveSessionsAsync(current.UserId, current.AuthVersion,
+                current.SessionId, cancellationToken);
+            return Result<List<UserSessionResponse>>.Success(sessions);
+        }
+
+        public async Task<Result> RevokeSessionAsync(Guid sessionId, CancellationToken cancellationToken)
+        {
+            if (GetSessionIdentity() is not { } current)
+                return Result.Failure(ErrorType.Unauthorized, "Invalid current user.");
+
+            return await _repository.RevokeSessionAsync(current.UserId, sessionId, cancellationToken)
+                ? Result.Success()
+                : Result.Failure(ErrorType.NotFound, "Session not found.");
+        }
+
         public async Task<Result> DeleteAsync(int id, CancellationToken cancellationToken)
         {
             if (id <= 0)
@@ -271,13 +320,11 @@ namespace RecipeBox.Services
         public async Task<Result<LoginUserResponse>> ChangePasswordAsync(ChangePasswordRequest request,
             CancellationToken cancellationToken)
         {
-            if (!_currentUserService.IsAuthenticated ||
-                _currentUserService.UserId is not int id ||
-                _currentUserService.AuthVersion is not int authVersion ||
-                _currentUserService.SessionId is not Guid sessionId)
+            if (GetSessionIdentity() is not { } current)
                 return Result<LoginUserResponse>.Failure(ErrorType.Unauthorized, "Invalid current user.");
 
-            var session = await _repository.GetCurrentSessionAsync(id, authVersion, sessionId, cancellationToken);
+            var session = await _repository.GetCurrentSessionAsync(current.UserId, current.AuthVersion,
+                current.SessionId, cancellationToken);
             if (session is null)
                 return Result<LoginUserResponse>.Failure(ErrorType.Unauthorized, "Invalid current user.");
 
@@ -309,7 +356,7 @@ namespace RecipeBox.Services
             }
 
             user.ApplyPasswordChange(passwordHash);
-            return Result<LoginUserResponse>.Success(BuildTokenResponse(user, sessionId, refreshToken, expiresAt));
+            return Result<LoginUserResponse>.Success(BuildTokenResponse(user, current.SessionId, refreshToken, expiresAt));
         }
 
         public async Task<Result> ChangeRoleAsync(int id, string newRole, CancellationToken cancellationToken)

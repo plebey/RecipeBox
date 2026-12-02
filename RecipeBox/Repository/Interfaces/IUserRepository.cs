@@ -1,4 +1,5 @@
 ﻿using RecipeBox.DTOs;
+using RecipeBox.DTOs.User;
 using RecipeBox.Models;
 
 namespace RecipeBox.Repository.Interfaces
@@ -10,6 +11,10 @@ namespace RecipeBox.Repository.Interfaces
         Task<User?> GetByEmailAsync(string email, CancellationToken cancellationToken);
         Task<bool> IsSessionCurrentAsync(int userId, int authVersion, Guid sessionId, CancellationToken cancellationToken);
         Task<UserSession?> GetCurrentSessionAsync(int userId, int authVersion, Guid sessionId, CancellationToken cancellationToken);
+        Task<List<UserSessionResponse>> ListActiveSessionsAsync(int userId, int authVersion, Guid currentSessionId,
+            CancellationToken cancellationToken);
+        Task<bool> RevokeSessionAsync(int userId, Guid sessionId, CancellationToken cancellationToken);
+        Task RevokeOtherSessionsAsync(int userId, int authVersion, Guid currentSessionId, CancellationToken cancellationToken);
         Task<bool> TryCreateLoginSessionAsync(UserSession session, string? upgradedPasswordHash,
             CancellationToken cancellationToken);
         Task<UserSession?> GetActiveSessionByRefreshTokenHashAsync(byte[] tokenHash, CancellationToken cancellationToken);

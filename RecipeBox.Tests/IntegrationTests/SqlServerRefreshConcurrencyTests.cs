@@ -9,6 +9,7 @@ using RecipeBox.Data;
 using RecipeBox.DTOs.User;
 using System.Data.Common;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
@@ -21,29 +22,9 @@ namespace RecipeBox.Tests.IntegrationTests
         [SqlServerFact]
         public async Task ConcurrentRefreshes_WithTheSameToken_AllowExactlyOneRotation()
         {
-            // Always create a new database, regardless of the catalog in the supplied connection string.
-            var connection = new SqlConnectionStringBuilder(
-                Environment.GetEnvironmentVariable(SqlServerFactAttribute.ConnectionStringVariable))
-            {
-                InitialCatalog = $"RecipeBox_Refresh_{Guid.NewGuid():N}",
-                AttachDBFilename = string.Empty,
-                Pooling = false
-            };
-            var options = new DbContextOptionsBuilder<DBContextRecipeBox>().UseSqlServer(connection.ConnectionString).Options;
-            await using var db = new DBContextRecipeBox(options);
             var gate = new RotationGate();
-
-            try
+            await WithSqlServerAsync(gate, async (client, db) =>
             {
-                await using var defaultFactory = new CustomWebAppFactory();
-                await using var factory = defaultFactory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
-                {
-                    services.RemoveAll<IDbContextOptionsConfiguration<DBContextRecipeBox>>();
-                    services.AddDbContext<DBContextRecipeBox>(database => database
-                        .UseSqlServer(connection.ConnectionString)
-                        .AddInterceptors(gate));
-                }));
-                using var client = factory.CreateClient();
                 var (_, credentials) = await RegisterAsync(client);
                 var login = await LoginAsync(client, credentials);
                 Assert.NotNull(login.RefreshToken);
@@ -65,10 +46,100 @@ namespace RecipeBox.Tests.IntegrationTests
                 Assert.NotEqual(login.RefreshToken, winner.RefreshToken);
                 var session = await db.UserSessions.AsNoTracking().SingleAsync();
                 Assert.Equal(SHA256.HashData(Encoding.UTF8.GetBytes(winner.RefreshToken)), session.RefreshTokenHash);
+            });
+        }
+
+        [SqlServerFact]
+        public Task Logout_WhileRefreshWaitsToWrite_PreventsRotation() => RevokeWhileRefreshingAsync(logoutOthers: false);
+
+        [SqlServerFact]
+        public Task LogoutOthers_WhileRefreshWaitsToWrite_PreventsRotation() => RevokeWhileRefreshingAsync(logoutOthers: true);
+
+        private static Task RevokeWhileRefreshingAsync(bool logoutOthers)
+        {
+            var gate = new PausedRotation();
+            return WithSqlServerAsync(gate, async (client, db) =>
+            {
+                var (_, credentials) = await RegisterAsync(client);
+                var target = await LoginAsync(client, credentials);
+                var caller = logoutOthers ? await LoginAsync(client, credentials) : target;
+                Assert.NotNull(target.RefreshToken);
+                var hash = SHA256.HashData(Encoding.UTF8.GetBytes(target.RefreshToken));
+                var refresh = client.PostAsJsonAsync("/api/users/refresh",
+                    new RefreshTokenRequest { RefreshToken = target.RefreshToken });
+                HttpStatusCode revokeStatus;
+                try
+                {
+                    await gate.WaitUntilReadyAsync();
+                    var path = logoutOthers ? "/api/users/logout-others" : "/api/users/logout";
+                    using var request = new HttpRequestMessage(HttpMethod.Post, path);
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", caller.AccessToken);
+                    using var response = await client.SendAsync(request);
+                    revokeStatus = response.StatusCode;
+                }
+                finally
+                {
+                    gate.Release();
+                }
+
+                using var refreshResponse = await refresh;
+                Assert.Equal(HttpStatusCode.NoContent, revokeStatus);
+                Assert.Equal(HttpStatusCode.Unauthorized, refreshResponse.StatusCode);
+                var session = await db.UserSessions.AsNoTracking().SingleAsync(session => session.RefreshTokenHash == hash);
+                Assert.NotNull(session.RevokedAt);
+            });
+        }
+
+        private static async Task WithSqlServerAsync(DbCommandInterceptor interceptor, Func<HttpClient, DBContextRecipeBox, Task> run)
+        {
+            // Always create a new database, regardless of the catalog in the supplied connection string.
+            var connection = new SqlConnectionStringBuilder(
+                Environment.GetEnvironmentVariable(SqlServerFactAttribute.ConnectionStringVariable))
+            {
+                InitialCatalog = $"RecipeBox_Refresh_{Guid.NewGuid():N}",
+                AttachDBFilename = string.Empty,
+                Pooling = false
+            };
+            var options = new DbContextOptionsBuilder<DBContextRecipeBox>().UseSqlServer(connection.ConnectionString).Options;
+            await using var db = new DBContextRecipeBox(options);
+
+            try
+            {
+                await using var defaultFactory = new CustomWebAppFactory();
+                await using var factory = defaultFactory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+                {
+                    services.RemoveAll<IDbContextOptionsConfiguration<DBContextRecipeBox>>();
+                    services.AddDbContext<DBContextRecipeBox>(database => database
+                        .UseSqlServer(connection.ConnectionString)
+                        .AddInterceptors(interceptor));
+                }));
+                using var client = factory.CreateClient();
+                await run(client, db);
             }
             finally
             {
                 await db.Database.EnsureDeletedAsync();
+            }
+        }
+
+        private sealed class PausedRotation : DbCommandInterceptor
+        {
+            private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public Task WaitUntilReadyAsync() => _ready.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            public void Release() => _released.TrySetResult();
+
+            public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+                CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+            {
+                if (eventData.CommandSource == CommandSource.ExecuteUpdate &&
+                    command.CommandText.Contains("[LastRefreshedAt]", StringComparison.Ordinal))
+                {
+                    _ready.TrySetResult();
+                    await _released.Task.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
+                }
+                return result;
             }
         }
 
