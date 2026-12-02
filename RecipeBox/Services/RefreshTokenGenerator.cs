@@ -6,10 +6,17 @@ namespace RecipeBox.Services
 {
     internal static class RefreshTokenGenerator
     {
+        private const int RandomByteCount = 32;
+
         public static (string Token, byte[] Hash) Generate()
         {
-            var token = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
+            var token = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(RandomByteCount));
             return (token, Hash(token));
+        }
+
+        public static bool IsValidFormat(string token)
+        {
+            return token.Length == Base64Url.GetEncodedLength(RandomByteCount) && Base64Url.IsValid(token);
         }
 
         public static byte[] Hash(string token)

@@ -145,6 +145,14 @@ namespace RecipeBox.Services
             };
         }
 
+        private int GetRefreshTokenIdleDays()
+        {
+            var idleDays = _configuration.GetValue<int>("Sessions:RefreshTokenIdleDays");
+            if (idleDays <= 0)
+                throw new InvalidOperationException("Sessions:RefreshTokenIdleDays must be greater than zero.");
+            return idleDays;
+        }
+
         public async Task<Result<LoginUserResponse>> LoginAsync(LoginUserRequest loginUserRequest, string? userAgent,
             CancellationToken cancellationToken)
         {
@@ -176,10 +184,7 @@ namespace RecipeBox.Services
                 ? _passwordHasher.HashPassword(user, loginUserRequest.Password)
                 : null;
 
-            var idleDays = _configuration.GetValue<int>("Sessions:RefreshTokenIdleDays");
-            if (idleDays <= 0)
-                throw new InvalidOperationException("Sessions:RefreshTokenIdleDays must be greater than zero.");
-
+            var idleDays = GetRefreshTokenIdleDays();
             var createdAt = DateTime.UtcNow;
             var (refreshToken, refreshTokenHash) = RefreshTokenGenerator.Generate();
             var session = new UserSession
@@ -203,6 +208,33 @@ namespace RecipeBox.Services
             response.RefreshToken = refreshToken;
             response.RefreshTokenExpiresAtUtc = session.ExpiresAt;
             return Result<LoginUserResponse>.Success(response);
+        }
+
+        public async Task<Result<LoginUserResponse>> RefreshAsync(string? refreshToken, CancellationToken cancellationToken)
+        {
+            if (refreshToken is null || !RefreshTokenGenerator.IsValidFormat(refreshToken))
+                return InvalidRefreshToken();
+
+            var tokenHash = RefreshTokenGenerator.Hash(refreshToken);
+            var session = await _repository.GetActiveSessionByRefreshTokenHashAsync(tokenHash, cancellationToken);
+            if (session is null)
+                return InvalidRefreshToken();
+
+            var (newRefreshToken, newTokenHash) = RefreshTokenGenerator.Generate();
+            var refreshedAt = DateTime.UtcNow;
+            var expiresAt = refreshedAt.AddDays(GetRefreshTokenIdleDays());
+            if (!await _repository.TryRotateRefreshTokenAsync(session, newTokenHash, refreshedAt, expiresAt, cancellationToken))
+                return InvalidRefreshToken();
+
+            var response = BuildLoginResponse(session.User, session.Id);
+            response.RefreshToken = newRefreshToken;
+            response.RefreshTokenExpiresAtUtc = expiresAt;
+            return Result<LoginUserResponse>.Success(response);
+        }
+
+        private static Result<LoginUserResponse> InvalidRefreshToken()
+        {
+            return Result<LoginUserResponse>.Failure(ErrorType.Unauthorized, "Invalid refresh token.");
         }
 
         public async Task<Result> DeleteAsync(int id, CancellationToken cancellationToken)

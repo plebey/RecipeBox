@@ -11,6 +11,9 @@ namespace RecipeBox.Repository.Interfaces
         Task<bool> IsTokenCurrentAsync(int id, int authVersion, CancellationToken cancellationToken);
         Task<bool> TryCreateLoginSessionAsync(UserSession session, string? upgradedPasswordHash,
             CancellationToken cancellationToken);
+        Task<UserSession?> GetActiveSessionByRefreshTokenHashAsync(byte[] tokenHash, CancellationToken cancellationToken);
+        Task<bool> TryRotateRefreshTokenAsync(UserSession session, byte[] newTokenHash, DateTime refreshedAtUtc,
+            DateTime expiresAtUtc, CancellationToken cancellationToken);
         Task<User> CreateAsync(User user, CancellationToken cancellationToken);
         Task<bool> UpdateRoleAsync(int id, string role, CancellationToken cancellationToken);
         Task<bool> UpdateBlockStatusAsync(int id, bool isBlocked, CancellationToken cancellationToken);

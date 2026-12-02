@@ -72,6 +72,38 @@ namespace RecipeBox.Repository
             return true;
         }
 
+        private IQueryable<UserSession> ActiveSessionsByHash(byte[] tokenHash)
+        {
+            return _context.UserSessions.Where(session =>
+                session.RefreshTokenHash == tokenHash &&
+                session.RevokedAt == null &&
+                session.ExpiresAt > DateTime.UtcNow &&
+                !session.User.IsBlocked &&
+                session.AuthVersion == session.User.AuthVersion);
+        }
+
+        public Task<UserSession?> GetActiveSessionByRefreshTokenHashAsync(byte[] tokenHash, CancellationToken cancellationToken)
+        {
+            return ActiveSessionsByHash(tokenHash)
+                .AsNoTracking()
+                .Include(session => session.User)
+                .SingleOrDefaultAsync(cancellationToken);
+        }
+
+        public async Task<bool> TryRotateRefreshTokenAsync(UserSession session, byte[] newTokenHash, DateTime refreshedAtUtc,
+            DateTime expiresAtUtc, CancellationToken cancellationToken)
+        {
+            var affectedRows = await ActiveSessionsByHash(session.RefreshTokenHash)
+                .Where(current => current.Id == session.Id &&
+                    current.UserId == session.UserId && current.AuthVersion == session.AuthVersion)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(current => current.RefreshTokenHash, newTokenHash)
+                    .SetProperty(current => current.LastRefreshedAt, refreshedAtUtc)
+                    .SetProperty(current => current.ExpiresAt, expiresAtUtc), cancellationToken);
+
+            return affectedRows == 1;
+        }
+
         public async Task<User> CreateAsync(User user, CancellationToken cancellationToken)
         {
             user.Id = 0;

@@ -10,10 +10,13 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using RecipeBox.Common;
 using RecipeBox.Data;
+using RecipeBox.DTOs.User;
 using RecipeBox.Models;
 using RecipeBox.Repository.Interfaces;
 using RecipeBox.Services.Interfaces;
+using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 
 namespace RecipeBox.Tests.IntegrationTests
@@ -60,7 +63,8 @@ namespace RecipeBox.Tests.IntegrationTests
             {
                 using var scope = host.Services.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<DBContextRecipeBox>();
-                db.Database.EnsureCreated();
+                if (db.Database.IsSqlite())
+                    db.Database.EnsureCreated();
                 return host;
             }
             catch
@@ -68,6 +72,30 @@ namespace RecipeBox.Tests.IntegrationTests
                 host.Dispose();
                 throw;
             }
+        }
+
+        public static async Task<(int Id, LoginUserRequest Credentials)> RegisterAsync(HttpClient client)
+        {
+            var credentials = new LoginUserRequest
+            {
+                Email = $"tester-{Guid.NewGuid():N}@example.test",
+                Password = Guid.NewGuid().ToString("N")
+            };
+            var request = new CreateUserRequest { Email = credentials.Email, Password = credentials.Password };
+            using var response = await client.PostAsJsonAsync("/api/users/register", request);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            var user = await response.Content.ReadFromJsonAsync<UserResponse>();
+            Assert.NotNull(user);
+            return (user.Id, credentials);
+        }
+
+        public static async Task<LoginUserResponse> LoginAsync(HttpClient client, LoginUserRequest credentials)
+        {
+            using var response = await client.PostAsJsonAsync("/api/users/login", credentials);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var login = await response.Content.ReadFromJsonAsync<LoginUserResponse>();
+            Assert.NotNull(login);
+            return login;
         }
 
         public async Task<HttpClient> CreateAuthenticatedClientAsync(string role = UserRoles.User)

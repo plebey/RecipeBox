@@ -1,6 +1,7 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.JsonPatch.SystemTextJson;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using RecipeBox.Common;
 using RecipeBox.DTOs.User;
 using RecipeBox.Services;
@@ -51,6 +52,18 @@ namespace RecipeBox.Controllers
             if (res.IsSuccess)
                 return CreatedAtAction(nameof(GetById), new { id = res.Value.Id }, res.Value);
             return HandleError(res.ErrorType, res.ErrorMsg);
+        }
+
+        [AllowAnonymous]
+        [HttpPost("refresh")]
+        public async Task<IActionResult> Refresh(
+            [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RefreshTokenRequest? request,
+            CancellationToken cancellationToken)
+        {
+            var res = await _userService.RefreshAsync(request?.RefreshToken, cancellationToken);
+            if (res.IsSuccess)
+                return Ok(res.Value);
+            return HandleError(res.ErrorType, res.ErrorMsg!);
         }
 
         [Authorize]

@@ -19,6 +19,7 @@ using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using static RecipeBox.Tests.IntegrationTests.CustomWebAppFactory;
 
 namespace RecipeBox.Tests.IntegrationTests
 {
@@ -468,30 +469,6 @@ namespace RecipeBox.Tests.IntegrationTests
             user.PasswordHash = hasher.HashPassword(user, password);
             await db.SaveChangesAsync();
             return user.PasswordHash;
-        }
-
-        private static async Task<(int Id, LoginUserRequest Credentials)> RegisterAsync(HttpClient client)
-        {
-            var credentials = new LoginUserRequest
-            {
-                Email = $"tester-{Guid.NewGuid():N}@example.test",
-                Password = Guid.NewGuid().ToString("N")
-            };
-            var request = new CreateUserRequest { Email = credentials.Email, Password = credentials.Password };
-            using var response = await client.PostAsJsonAsync("/api/users/register", request);
-            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
-            var user = await response.Content.ReadFromJsonAsync<UserResponse>();
-            Assert.NotNull(user);
-            return (user.Id, credentials);
-        }
-
-        private static async Task<LoginUserResponse> LoginAsync(HttpClient client, LoginUserRequest credentials)
-        {
-            using var response = await client.PostAsJsonAsync("/api/users/login", credentials);
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            var login = await response.Content.ReadFromJsonAsync<LoginUserResponse>();
-            Assert.NotNull(login);
-            return login;
         }
 
         private static async Task<HttpStatusCode> GetUserStatusAsync(HttpClient client, int id, string token)

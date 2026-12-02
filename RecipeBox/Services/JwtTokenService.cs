@@ -26,7 +26,10 @@ namespace RecipeBox.Services
             };
 
             if (sessionId is Guid id)
+            {
                 claims.Add(new Claim("SessionId", id.ToString("D")));
+                claims.Add(new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("D")));
+            }
 
             var issuer = _configuration["Jwt:Issuer"] ?? throw new InvalidOperationException("JWT issuer is not configured.");
             var audience = _configuration["Jwt:Audience"] ?? throw new InvalidOperationException("JWT issuer is not configured.");
