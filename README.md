@@ -1,155 +1,54 @@
 # RecipeBox
 
-RecipeBox is a REST API for managing recipes and ingredients, built with ASP.NET Core, Entity Framework Core and SQL Server.
-
-The project includes authentication, authorization, recipe ownership, validation, logging, integration tests and Docker support.
+RecipeBox is a REST API for managing recipes and ingredients, built with ASP.NET Core and SQL Server. It serves as the backend foundation for a broader recipe and grocery-planning application.
 
 ## Features
 
-- Recipe CRUD
-- Ingredient CRUD
-- User registration and login
-- JWT Bearer authentication
-- Password hashing
-- `user` and `admin` roles
-- Recipe ownership checks
-- Pagination and filtering
-- JSON Patch support
-- Validation and centralized exception handling
-- EF Core migrations
-- Serilog logging
-- OpenAPI + Scalar
-- Integration tests
-- Docker support
+- Recipe and ingredient management: CRUD, recipe ownership, ingredient quantities, filtering, pagination, and JSON Patch.
+- User accounts with role- and policy-based authorization.
+- JWT access tokens, rotating refresh tokens, and independent user sessions with logout, session listing, and revocation.
+- Password changes with token invalidation via `AuthVersion` and preservation of the current session.
+- Input validation, centralized exception handling, structured logging, and OpenAPI documentation.
+- EF Core migrations, unit and integration tests, and Docker Compose setup.
 
 ## Tech Stack
 
-- C# / .NET
-- ASP.NET Core Web API
-- Entity Framework Core
-- SQL Server
-- JWT Authentication
-- Serilog
-- Scalar / OpenAPI
-- xUnit
-- SQLite in-memory
-- Docker / Docker Compose
+C# / .NET 10 · ASP.NET Core Web API · EF Core · SQL Server · JWT · Serilog · OpenAPI / Scalar · xUnit / Moq · Docker Compose
 
 ## Architecture
 
-```text
-Controllers
-    ↓
-Services
-    ↓
-Repositories
-    ↓
-Entity Framework Core
-    ↓
-SQL Server
-```
+`Controllers → Services → Repositories → EF Core → SQL Server`
 
-Main entities:
+Core entities: `User`, `UserSession`, `Recipe`, `Ingredient`, `RecipeIngredient`.
 
-- `User`
-- `Recipe`
-- `Ingredient`
-- `RecipeIngredient`
+## Getting Started
 
-`RecipeIngredient` represents the many-to-many relationship between recipes and ingredients and stores the required ingredient amount.
+### Docker
 
-## API Endpoints
-
-### Authentication
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `POST` | `/api/users/register` | Register a new user |
-| `POST` | `/api/users/login` | Login and receive JWT |
-
-### Recipes
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/api/recipes` | Get recipes |
-| `GET` | `/api/recipes/{id}` | Get recipe by ID |
-| `POST` | `/api/recipes` | Create recipe |
-| `PUT` | `/api/recipes/{id}` | Update recipe |
-| `PATCH` | `/api/recipes/{id}` | Partially update recipe |
-| `DELETE` | `/api/recipes/{id}` | Delete recipe |
-
-### Ingredients
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/api/ingredients` | Get ingredients |
-| `GET` | `/api/ingredients/{id}` | Get ingredient by ID |
-| `POST` | `/api/ingredients` | Create ingredient |
-| `PUT` | `/api/ingredients/{id}` | Update ingredient |
-| `DELETE` | `/api/ingredients/{id}` | Delete ingredient |
-
-Protected endpoints require a JWT Bearer token.
-
-Users can modify only their own recipes. Administrators have access to privileged operations.
-
-## Configuration
-
-The application uses ASP.NET Core `IConfiguration`.
-
-Local secrets such as the database connection string and JWT key should be stored using User Secrets or environment variables.
-
-Required configuration:
-
-```text
-ConnectionStrings:DefaultConnection
-Jwt:Key
-Jwt:Issuer
-Jwt:Audience
-Jwt:ExpiresMinutes
-```
-
-## Run Locally
-
-Restore dependencies:
-
-```bash
-dotnet restore
-```
-
-Apply migrations:
-
-```bash
-dotnet ef database update --project RecipeBox
-```
-
-Run the API:
-
-```bash
-dotnet run --project RecipeBox
-```
-
-In the `Development` environment, API documentation is available through Scalar.
-
-## Docker
-
-The project can also be started with Docker Compose:
+Create a local `.env` file from `.env.example`, configure the database password and JWT settings, then run:
 
 ```bash
 docker compose up --build
 ```
 
-Docker starts both the ASP.NET Core API and SQL Server and automatically applies EF Core migrations on application startup.
+The API is exposed at `http://localhost:8080`. Docker Compose starts the API and SQL Server; EF Core migrations are applied during application startup.
 
-## Tests
+### Local development
 
-Integration tests use:
-
-- xUnit
-- `Microsoft.AspNetCore.Mvc.Testing`
-- SQLite in-memory
-
-Run tests with:
+Configure the SQL Server connection string and JWT settings through environment variables or .NET User Secrets:
 
 ```bash
-dotnet test
+dotnet restore
+dotnet ef database update --project RecipeBox
+dotnet run --project RecipeBox
 ```
+
+API documentation is available through Scalar in the `Development` environment.
+
+### Tests
+
+```bash
+dotnet test RecipeBox.slnx
+```
+
+Integration tests use SQLite in-memory. The SQL Server-specific refresh concurrency test requires a separate test database connection via `RECIPEBOX_TEST_SQLSERVER`.

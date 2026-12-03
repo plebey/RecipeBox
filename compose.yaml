@@ -17,6 +17,8 @@ services:
       Jwt__Audience: ${JWT_AUDIENCE}
       Jwt__ExpiresMinutes: ${JWT_EXPIRES_MINUTES}
 
+      Sessions__RefreshTokenIdleDays: ${SESSION_REFRESH_TOKEN_IDLE_DAYS}
+
     depends_on:
       db:
         condition: service_healthy
